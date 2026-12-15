@@ -1,0 +1,16 @@
+[package]
+name = "windm-engine-ftp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windm-core.workspace = true
+windm-storage.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+suppaftp.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+url.workspace = true
+thiserror.workspace = true

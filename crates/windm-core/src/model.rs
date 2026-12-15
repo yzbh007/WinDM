@@ -65,13 +65,43 @@ pub struct ConnectionInfo {
     pub state: String,
 }
 
+/// Resumable byte range segment for HTTP/FTP chunked downloads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentState {
+    pub id: usize,
+    pub start: u64,
+    pub end: u64, // inclusive byte offset; u64::MAX means unknown length single-stream
+    pub downloaded: u64,
+    pub done: bool,
+}
+
+impl SegmentState {
+    pub fn current_offset(&self) -> u64 {
+        self.start.saturating_add(self.downloaded)
+    }
+
+    pub fn remaining(&self) -> u64 {
+        if self.end == u64::MAX {
+            return u64::MAX;
+        }
+        let total = self.end.saturating_sub(self.start).saturating_add(1);
+        total.saturating_sub(self.downloaded)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
+    #[serde(default)]
+    pub url: String,
     pub name: String,
     pub proto: Protocol,
     pub negotiated_proto: String,
     pub status: TaskStatus,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
     pub total_mb: f64,
     pub downloaded_mb: f64,
     pub down_speed: f64, // MB/s
@@ -84,6 +114,16 @@ pub struct Task {
     pub piece_size_label: String,
     pub path: String,
     pub hash_algo: String,
+    #[serde(default)]
+    pub sha256_hex: Option<String>,
+    #[serde(default)]
+    pub use_auth: bool,
+    #[serde(default)]
+    pub auth_user: String,
+    #[serde(default)]
+    pub auth_pass: String,
+    #[serde(default)]
+    pub segments: Vec<SegmentState>,
     pub file_missing: bool,
     pub seeding: bool,
     pub share_ratio: f64,
@@ -94,12 +134,64 @@ pub struct Task {
     pub connections: Vec<ConnectionInfo>,
 }
 
+impl Default for Task {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            url: String::new(),
+            name: String::new(),
+            proto: Protocol::Http,
+            negotiated_proto: String::new(),
+            status: TaskStatus::Queued,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            total_mb: 0.0,
+            downloaded_mb: 0.0,
+            down_speed: 0.0,
+            up_speed: 0.0,
+            avg_speed: 0.0,
+            peak_speed: 0.0,
+            threads: 8,
+            peers: 0,
+            total_pieces: 8,
+            piece_size_label: String::new(),
+            path: String::new(),
+            hash_algo: String::new(),
+            sha256_hex: None,
+            use_auth: false,
+            auth_user: String::new(),
+            auth_pass: String::new(),
+            segments: Vec::new(),
+            file_missing: false,
+            seeding: false,
+            share_ratio: 0.0,
+            error_msg: String::new(),
+            buckets: Vec::new(),
+            speed_history: Vec::new(),
+            files: Vec::new(),
+            connections: Vec::new(),
+        }
+    }
+}
+
 impl Task {
     pub fn progress_pct(&self) -> f64 {
+        if self.total_bytes > 0 {
+            return ((self.downloaded_bytes as f64 / self.total_bytes as f64) * 100.0).clamp(0.0, 100.0);
+        }
         if self.total_mb <= 0.0 {
             return 0.0;
         }
         ((self.downloaded_mb / self.total_mb) * 100.0).clamp(0.0, 100.0)
+    }
+
+    pub fn sync_mb_from_bytes(&mut self) {
+        self.total_mb = self.total_bytes as f64 / (1024.0 * 1024.0);
+        self.downloaded_mb = self.downloaded_bytes as f64 / (1024.0 * 1024.0);
+    }
+
+    pub fn part_path(&self) -> String {
+        format!("{}.part", self.path)
     }
 }
 

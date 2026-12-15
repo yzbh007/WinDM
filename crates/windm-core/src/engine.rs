@@ -51,6 +51,96 @@ impl FastRng {
     }
 }
 
+impl Task {
+    pub fn new_queued_from_url(
+        id: String,
+        raw_url: &str,
+        save_dir: &str,
+        settings: &AppSettings,
+        use_auth: bool,
+        auth_user: String,
+        auth_pass: String,
+    ) -> Self {
+        let proto = detect_protocol(raw_url).unwrap_or(Protocol::Http);
+        let threads = if proto.is_p2p() { 0 } else { settings.default_threads };
+
+        let name = if proto == Protocol::Magnet {
+            extract_magnet_dn(raw_url).unwrap_or_else(|| format!("Magnet_{id}"))
+        } else {
+            raw_url
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .next_back()
+                .map(|s| s.split('?').next().unwrap_or(s).to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("download_{id}.bin"))
+        };
+
+        let sanitized_name: String = name
+            .chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => c,
+            })
+            .collect();
+
+        let total_pieces = if proto.is_p2p() { 96 } else { u32::from(threads.max(1)) };
+        let base_proto = match proto {
+            Protocol::Http => "HTTP (等待连接协商)",
+            Protocol::Ftp => "FTP (suppaftp)",
+            Protocol::Bt | Protocol::Magnet => "BitTorrent (阶段 3 接入 librqbit)",
+        };
+        let negotiated_proto = if use_auth {
+            format!("{base_proto} · 已授权")
+        } else {
+            base_proto.to_string()
+        };
+
+        let dir = save_dir.trim_end_matches(['\\', '/']);
+        Self {
+            id,
+            url: raw_url.trim().to_string(),
+            name: sanitized_name.clone(),
+            proto,
+            negotiated_proto,
+            status: TaskStatus::Queued,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            total_mb: 0.0,
+            downloaded_mb: 0.0,
+            down_speed: 0.0,
+            up_speed: 0.0,
+            avg_speed: 0.0,
+            peak_speed: 0.0,
+            threads,
+            peers: 0,
+            total_pieces,
+            piece_size_label: "探测中".to_string(),
+            path: format!("{dir}\\{sanitized_name}"),
+            hash_algo: "SHA-256 (SHA-NI/AVX2)".to_string(),
+            sha256_hex: None,
+            use_auth,
+            auth_user,
+            auth_pass,
+            segments: Vec::new(),
+            file_missing: false,
+            seeding: false,
+            share_ratio: 0.0,
+            error_msg: String::new(),
+            buckets: vec![BucketState::Pending; (total_pieces as usize).clamp(1, 96)],
+            speed_history: vec![0.0; 30],
+            files: vec![FileEntry {
+                name: sanitized_name,
+                size_mb: 0.0,
+                progress: 0.0,
+                checked: true,
+            }],
+            connections: Vec::new(),
+            ..Task::default()
+        }
+    }
+}
+
 pub struct MockEngine {
     pub tasks: Vec<Task>,
     pub dht_nodes: u32,
@@ -66,10 +156,13 @@ impl MockEngine {
         let tasks = vec![
             Task {
                 id: "t1".into(),
+                url: "https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso".into(),
                 name: "Ubuntu-26.04-Desktop-amd64.iso".into(),
                 proto: Protocol::Http,
                 negotiated_proto: "HTTP/3 (自动协商 · hyper + quinn)".into(),
                 status: TaskStatus::Active,
+                total_bytes: 5680 * 1024 * 1024,
+                downloaded_bytes: 3420 * 1024 * 1024,
                 total_mb: 5680.0,
                 downloaded_mb: 3420.0,
                 down_speed: 108.4,
@@ -82,6 +175,11 @@ impl MockEngine {
                 piece_size_label: "710 MB/片".into(),
                 path: format!("{dir}\\Ubuntu-26.04-Desktop-amd64.iso"),
                 hash_algo: "SHA-256 (SHA-NI)".into(),
+                sha256_hex: None,
+                use_auth: false,
+                auth_user: String::new(),
+                auth_pass: String::new(),
+                segments: Vec::new(),
                 file_missing: false,
                 seeding: false,
                 share_ratio: 0.0,
@@ -197,6 +295,7 @@ impl MockEngine {
                         state: "100% 做种".into(),
                     },
                 ],
+                ..Task::default()
             },
             Task {
                 id: "t3".into(),
@@ -236,6 +335,7 @@ impl MockEngine {
                     range_or_client: "0x0000 - 0x1360".into(),
                     state: "Active".into(),
                 }],
+                ..Task::default()
             },
             Task {
                 id: "t4".into(),
@@ -268,6 +368,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t5".into(),
@@ -300,6 +401,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t6".into(),
@@ -340,6 +442,7 @@ impl MockEngine {
                     },
                 ],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t7".into(),
@@ -372,6 +475,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t8".into(),
@@ -421,6 +525,7 @@ impl MockEngine {
                         state: "做种上传中".into(),
                     },
                 ],
+                ..Task::default()
             },
             Task {
                 id: "t9".into(),
@@ -453,6 +558,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t10".into(),
@@ -485,6 +591,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
             Task {
                 id: "t11".into(),
@@ -517,6 +624,7 @@ impl MockEngine {
                     checked: true,
                 }],
                 connections: Vec::new(),
+                ..Task::default()
             },
         ];
 
@@ -595,6 +703,7 @@ impl MockEngine {
                 checked: true,
             }],
             connections: Vec::new(),
+            ..Task::default()
         }
     }
 

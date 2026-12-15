@@ -1,0 +1,545 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use tokio::sync::watch;
+use windm_core::{
+    AppSettings, BucketState, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
+};
+use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task};
+use windm_engine_http::{
+    HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
+    test_proxy_connectivity,
+};
+use windm_platform::play_completion_chime;
+use windm_storage::{StorageDb, default_db_path, remove_file_if_exists};
+
+struct RunningTaskControl {
+    pause_tx: watch::Sender<bool>,
+    cancel_tx: watch::Sender<bool>,
+}
+
+enum RuntimeEvent {
+    HttpProgress {
+        task_id: String,
+        update: HttpProgressUpdate,
+    },
+    FtpProgress {
+        task_id: String,
+        update: FtpProgressUpdate,
+    },
+    Completed {
+        task_id: String,
+        total_bytes: u64,
+        sha256_hex: String,
+        negotiated_proto: String,
+    },
+    Paused {
+        task_id: String,
+    },
+    Failed {
+        task_id: String,
+        error: String,
+    },
+    Toast(String),
+}
+
+pub struct EngineRuntime {
+    rt: tokio::runtime::Runtime,
+    db: Arc<StorageDb>,
+    rate_limiter: Arc<RateLimiter>,
+    running: HashMap<String, RunningTaskControl>,
+    event_tx: mpsc::Sender<RuntimeEvent>,
+    event_rx: mpsc::Receiver<RuntimeEvent>,
+    next_id_seq: u64,
+}
+
+impl EngineRuntime {
+    pub fn new() -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .thread_name("windm-io")
+            .build()
+            .expect("failed to start tokio runtime");
+
+        let db = StorageDb::open(&default_db_path())
+            .or_else(|_| StorageDb::open_in_memory())
+            .expect("failed to open sqlite db");
+
+        let (event_tx, event_rx) = mpsc::channel();
+        let now_seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1000);
+
+        Self {
+            rt,
+            db: Arc::new(db),
+            rate_limiter: Arc::new(RateLimiter::new(0)),
+            running: HashMap::new(),
+            event_tx,
+            event_rx,
+            next_id_seq: now_seq,
+        }
+    }
+
+    pub fn next_task_id(&mut self) -> String {
+        self.next_id_seq += 1;
+        format!("t{}", self.next_id_seq)
+    }
+
+    pub fn load_initial_state(&self, default_dir: String, default_lang: Language) -> (AppSettings, Vec<Task>) {
+        let settings = self
+            .db
+            .load_settings()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| AppSettings::with_defaults(default_dir, default_lang));
+        self.sync_rate_limit(&settings);
+
+        let mut tasks = self.db.load_tasks().unwrap_or_default();
+        for task in &mut tasks {
+            if task.status == TaskStatus::Active {
+                task.down_speed = 0.0;
+                task.connections.clear();
+                task.status = if settings.auto_resume {
+                    TaskStatus::Queued
+                } else {
+                    TaskStatus::Paused
+                };
+            } else if task.status == TaskStatus::Queued && !settings.auto_resume {
+                task.status = TaskStatus::Paused;
+            } else if task.status == TaskStatus::Completed {
+                task.file_missing = !Path::new(&task.path).exists();
+            }
+        }
+        (settings, tasks)
+    }
+
+    pub fn sync_rate_limit(&self, settings: &AppSettings) {
+        let bps = if settings.down_limit_on {
+            u64::from(settings.down_limit_mb) * 1024 * 1024
+        } else {
+            0
+        };
+        self.rate_limiter.set_limit_bytes_per_sec(bps);
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) {
+        let _ = self.db.save_settings(settings);
+    }
+
+    pub fn save_tasks(&self, tasks: &[Task]) {
+        let _ = self.db.save_tasks_snapshot(tasks);
+    }
+
+    pub fn is_running(&self, task_id: &str) -> bool {
+        self.running.contains_key(task_id)
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.running.len()
+    }
+
+    pub fn pause_task(&mut self, task_id: &str) {
+        if let Some(ctrl) = self.running.remove(task_id) {
+            let _ = ctrl.pause_tx.send(true);
+        }
+    }
+
+    pub fn cancel_and_cleanup(&mut self, task_id: &str, part_path: String) {
+        if let Some(ctrl) = self.running.remove(task_id) {
+            let _ = ctrl.cancel_tx.send(true);
+        }
+        self.rt.spawn(async move {
+            // Brief grace wait so worker releases file handle on Windows before unlink
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            remove_file_if_exists(PathBuf::from(part_path)).await;
+        });
+    }
+
+    pub fn delete_local_files(&self, paths: Vec<String>) {
+        self.rt.spawn(async move {
+            for p in paths {
+                remove_file_if_exists(PathBuf::from(&p)).await;
+                remove_file_if_exists(PathBuf::from(format!("{p}.part"))).await;
+            }
+        });
+    }
+
+    pub fn test_proxy(&self, settings: &AppSettings) {
+        let proxy = ProxyConfig::from_settings(
+            settings.proxy_mode,
+            &settings.proxy_host,
+            &settings.proxy_port,
+            &settings.proxy_user,
+            &settings.proxy_pass,
+        );
+        let tag = settings.proxy_mode.protocol_tag();
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            let msg = match test_proxy_connectivity(&proxy).await {
+                Ok(ms) => format!("{tag} 代理 {}:{} 连通性测试成功 ({ms} ms)", proxy.host, proxy.port),
+                Err(e) => format!("{tag} 代理测试失败：{e}"),
+            };
+            let _ = tx.send(RuntimeEvent::Toast(msg));
+        });
+    }
+
+    /// Enforce FIFO concurrency (`settings.max_down_tasks`):
+    /// - Demote excess tail active tasks back to `Queued` if limit decreased.
+    /// - Promote earliest `Queued` tasks to `Active` and spawn real HTTP/FTP workers.
+    pub fn reconcile_queue(&mut self, tasks: &mut [Task], settings: &AppSettings) {
+        let limit = settings.max_down_tasks.clamp(1, 10);
+
+        // 1. Demote excess running tasks if max_down_tasks was lowered
+        let active_ids: Vec<String> = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Active)
+            .map(|t| t.id.clone())
+            .collect();
+        if active_ids.len() > limit {
+            for id in &active_ids[limit..] {
+                self.pause_task(id);
+                if let Some(t) = tasks.iter_mut().find(|t| &t.id == id) {
+                    t.status = TaskStatus::Queued;
+                    t.down_speed = 0.0;
+                    t.connections.clear();
+                }
+            }
+        }
+
+        // 2. Spawn queued tasks while active < limit
+        let mut active_now = tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
+        for task in tasks.iter_mut() {
+            if active_now >= limit {
+                break;
+            }
+            if task.status != TaskStatus::Queued {
+                continue;
+            }
+
+            match task.proto {
+                Protocol::Http => {
+                    task.status = TaskStatus::Active;
+                    task.error_msg.clear();
+                    self.spawn_http_worker(task, settings);
+                    active_now += 1;
+                }
+                Protocol::Ftp => {
+                    task.status = TaskStatus::Active;
+                    task.error_msg.clear();
+                    self.spawn_ftp_worker(task, settings);
+                    active_now += 1;
+                }
+                Protocol::Bt | Protocol::Magnet => {
+                    task.status = TaskStatus::Paused;
+                    task.error_msg = "BT / Magnet 真实下载引擎将在阶段 3 (librqbit) 接入".to_string();
+                    let _ = self.event_tx.send(RuntimeEvent::Toast(format!(
+                        "提示：{} 将在阶段 3 接入 librqbit 后启动",
+                        task.name
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Jump a task to the front of the queue and start it immediately, preempting the tail active task if full.
+    pub fn prioritize_task(&mut self, tasks: &mut Vec<Task>, task_id: &str, settings: &AppSettings) -> Option<String> {
+        let idx = tasks.iter().position(|t| t.id == task_id)?;
+        let mut task = tasks.remove(idx);
+        let name = task.name.clone();
+        task.status = TaskStatus::Queued;
+        task.error_msg.clear();
+        tasks.insert(0, task);
+
+        let limit = settings.max_down_tasks.clamp(1, 10);
+        let active_ids: Vec<String> = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Active)
+            .map(|t| t.id.clone())
+            .collect();
+        if active_ids.len() >= limit
+            && let Some(last_id) = active_ids.last()
+        {
+            self.pause_task(last_id);
+            if let Some(t) = tasks.iter_mut().find(|t| &t.id == last_id) {
+                t.status = TaskStatus::Queued;
+                t.down_speed = 0.0;
+                t.connections.clear();
+            }
+        }
+
+        self.reconcile_queue(tasks, settings);
+        self.save_tasks(tasks);
+        Some(name)
+    }
+
+    fn spawn_http_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let (pause_tx, pause_rx) = watch::channel(false);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.running
+            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+
+        let req = HttpDownloadRequest {
+            task_id: task.id.clone(),
+            url: task.url.clone(),
+            final_path: PathBuf::from(&task.path),
+            part_path: PathBuf::from(task.part_path()),
+            threads: if task.threads > 0 {
+                task.threads
+            } else {
+                settings.default_threads
+            },
+            prealloc: settings.prealloc_mode,
+            write_cache_mb: settings.write_cache_mb,
+            use_auth: task.use_auth,
+            auth_user: task.auth_user.clone(),
+            auth_pass: task.auth_pass.clone(),
+            proxy: ProxyConfig::from_settings(
+                settings.proxy_mode,
+                &settings.proxy_host,
+                &settings.proxy_port,
+                &settings.proxy_user,
+                &settings.proxy_pass,
+            ),
+            existing_segments: task.segments.clone(),
+            existing_total_bytes: task.total_bytes,
+        };
+
+        let task_id = task.id.clone();
+        let tx = self.event_tx.clone();
+        let tx_prog = self.event_tx.clone();
+        let rate_limiter = Arc::clone(&self.rate_limiter);
+
+        self.rt.spawn(async move {
+            let tid_for_cb = task_id.clone();
+            let res = download_http_task(req, rate_limiter, cancel_rx, pause_rx, move |update| {
+                let _ = tx_prog.send(RuntimeEvent::HttpProgress {
+                    task_id: tid_for_cb.clone(),
+                    update,
+                });
+            })
+            .await;
+
+            match res {
+                Ok(outcome) => {
+                    let _ = tx.send(RuntimeEvent::Completed {
+                        task_id,
+                        total_bytes: outcome.total_bytes,
+                        sha256_hex: outcome.sha256_hex,
+                        negotiated_proto: outcome.negotiated_proto,
+                    });
+                }
+                Err(HttpEngineError::Paused) => {
+                    let _ = tx.send(RuntimeEvent::Paused { task_id });
+                }
+                Err(HttpEngineError::Cancelled) => {}
+                Err(e) => {
+                    let _ = tx.send(RuntimeEvent::Failed {
+                        task_id,
+                        error: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_ftp_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let (pause_tx, pause_rx) = watch::channel(false);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.running
+            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+
+        let req = FtpDownloadRequest {
+            task_id: task.id.clone(),
+            url: task.url.clone(),
+            final_path: PathBuf::from(&task.path),
+            part_path: PathBuf::from(task.part_path()),
+            prealloc: settings.prealloc_mode,
+            write_cache_mb: settings.write_cache_mb,
+            use_auth: task.use_auth,
+            auth_user: task.auth_user.clone(),
+            auth_pass: task.auth_pass.clone(),
+            resume_offset: task.downloaded_bytes,
+        };
+
+        let task_id = task.id.clone();
+        let tx = self.event_tx.clone();
+        let tx_prog = self.event_tx.clone();
+        let rate_limiter = Arc::clone(&self.rate_limiter);
+
+        self.rt.spawn(async move {
+            let tid_for_cb = task_id.clone();
+            let res = download_ftp_task(req, rate_limiter, cancel_rx, pause_rx, move |update| {
+                let _ = tx_prog.send(RuntimeEvent::FtpProgress {
+                    task_id: tid_for_cb.clone(),
+                    update,
+                });
+            })
+            .await;
+
+            match res {
+                Ok(outcome) => {
+                    let _ = tx.send(RuntimeEvent::Completed {
+                        task_id,
+                        total_bytes: outcome.total_bytes,
+                        sha256_hex: outcome.sha256_hex,
+                        negotiated_proto: outcome.negotiated_proto,
+                    });
+                }
+                Err(FtpEngineError::Paused) => {
+                    let _ = tx.send(RuntimeEvent::Paused { task_id });
+                }
+                Err(FtpEngineError::Cancelled) => {}
+                Err(e) => {
+                    let _ = tx.send(RuntimeEvent::Failed {
+                        task_id,
+                        error: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    /// Drain all runtime events and update task state; returns `true` if a DB snapshot save is warranted.
+    pub fn poll_events(&mut self, tasks: &mut [Task], settings: &AppSettings, toasts: &mut ToastQueue) -> bool {
+        let mut need_reconcile = false;
+        let mut need_save = false;
+
+        while let Ok(ev) = self.event_rx.try_recv() {
+            match ev {
+                RuntimeEvent::HttpProgress { task_id, update } => {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.total_bytes = update.total_bytes;
+                        t.downloaded_bytes = update.downloaded_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = update.down_speed_mbps;
+                        if t.down_speed > t.peak_speed {
+                            t.peak_speed = t.down_speed;
+                        }
+                        if t.down_speed > 0.0 {
+                            t.avg_speed = if t.avg_speed > 0.0 {
+                                t.avg_speed * 0.85 + t.down_speed * 0.15
+                            } else {
+                                t.down_speed
+                            };
+                        }
+                        t.speed_history.push(t.down_speed);
+                        if t.speed_history.len() > 30 {
+                            t.speed_history.remove(0);
+                        }
+                        t.negotiated_proto = update.negotiated_proto;
+                        t.total_pieces = update.total_pieces;
+                        t.piece_size_label = update.piece_size_label;
+                        t.buckets = update.buckets;
+                        t.segments = update.segments;
+                        t.connections = update.connections;
+                        let pct = t.progress_pct();
+                        if let Some(f) = t.files.first_mut() {
+                            f.size_mb = t.total_mb;
+                            f.progress = pct;
+                        }
+                    }
+                }
+                RuntimeEvent::FtpProgress { task_id, update } => {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.total_bytes = update.total_bytes;
+                        t.downloaded_bytes = update.downloaded_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = update.down_speed_mbps;
+                        if t.down_speed > t.peak_speed {
+                            t.peak_speed = t.down_speed;
+                        }
+                        if t.down_speed > 0.0 {
+                            t.avg_speed = if t.avg_speed > 0.0 {
+                                t.avg_speed * 0.85 + t.down_speed * 0.15
+                            } else {
+                                t.down_speed
+                            };
+                        }
+                        t.speed_history.push(t.down_speed);
+                        if t.speed_history.len() > 30 {
+                            t.speed_history.remove(0);
+                        }
+                        t.negotiated_proto = update.negotiated_proto;
+                        t.buckets = update.buckets;
+                        t.connections = update.connections;
+                        let pct = t.progress_pct();
+                        if let Some(f) = t.files.first_mut() {
+                            f.size_mb = t.total_mb;
+                            f.progress = pct;
+                        }
+                    }
+                }
+                RuntimeEvent::Completed {
+                    task_id,
+                    total_bytes,
+                    sha256_hex,
+                    negotiated_proto,
+                } => {
+                    self.running.remove(&task_id);
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.total_bytes = total_bytes;
+                        t.downloaded_bytes = total_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = 0.0;
+                        t.negotiated_proto = negotiated_proto;
+                        t.sha256_hex = Some(sha256_hex.clone());
+                        t.hash_algo = format!("SHA-256 ({}…)", &sha256_hex[..12.min(sha256_hex.len())]);
+                        t.status = TaskStatus::Completed;
+                        t.file_missing = false;
+                        t.connections.clear();
+                        t.buckets = vec![BucketState::Done; t.buckets.len().max(1)];
+                        for f in &mut t.files {
+                            f.size_mb = t.total_mb;
+                            f.progress = 100.0;
+                        }
+                        if settings.sound_notify {
+                            play_completion_chime();
+                        }
+                        toasts.push(format!("下载完成：{}", t.name));
+                    }
+                    need_reconcile = true;
+                    need_save = true;
+                }
+                RuntimeEvent::Paused { task_id } => {
+                    self.running.remove(&task_id);
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        if t.status == TaskStatus::Active {
+                            t.status = TaskStatus::Paused;
+                        }
+                        t.down_speed = 0.0;
+                        t.connections.clear();
+                    }
+                    need_reconcile = true;
+                    need_save = true;
+                }
+                RuntimeEvent::Failed { task_id, error } => {
+                    self.running.remove(&task_id);
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.status = TaskStatus::Failed;
+                        t.down_speed = 0.0;
+                        t.connections.clear();
+                        t.error_msg = error.clone();
+                        toasts.push(format!("下载失败：{} ({error})", t.name));
+                    }
+                    need_reconcile = true;
+                    need_save = true;
+                }
+                RuntimeEvent::Toast(msg) => {
+                    toasts.push(msg);
+                }
+            }
+        }
+
+        if need_reconcile {
+            self.reconcile_queue(tasks, settings);
+        }
+        if need_save {
+            self.save_tasks(tasks);
+        }
+        need_save
+    }
+}

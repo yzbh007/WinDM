@@ -10,7 +10,6 @@ pub struct Palette {
     pub bg_elevated: Color32,
     pub bg_hover: Color32,
     pub border: Color32,
-    pub border_subtle: Color32,
     pub text_primary: Color32,
     pub text_secondary: Color32,
     pub text_muted: Color32,
@@ -38,7 +37,6 @@ impl Palette {
                 bg_elevated: Color32::from_rgb(0x1a, 0x21, 0x2e),
                 bg_hover: Color32::from_rgb(0x24, 0x2e, 0x3f),
                 border: Color32::from_rgb(0x1e, 0x29, 0x3b),
-                border_subtle: Color32::from_rgb(0x18, 0x20, 0x2c),
                 text_primary: Color32::from_rgb(0xf1, 0xf5, 0xf9),
                 text_secondary: Color32::from_rgb(0x94, 0xa3, 0xb8),
                 text_muted: Color32::from_rgb(0x64, 0x74, 0x8b),
@@ -62,7 +60,6 @@ impl Palette {
                 bg_elevated: Color32::from_rgb(0xe2, 0xe8, 0xf0),
                 bg_hover: Color32::from_rgb(0xcb, 0xd5, 0xe1),
                 border: Color32::from_rgb(0xcb, 0xd5, 0xe1),
-                border_subtle: Color32::from_rgb(0xe2, 0xe8, 0xf0),
                 text_primary: Color32::from_rgb(0x0f, 0x17, 0x2a),
                 text_secondary: Color32::from_rgb(0x33, 0x41, 0x55),
                 text_muted: Color32::from_rgb(0x64, 0x74, 0x8b),
@@ -111,29 +108,35 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     visuals.selection.bg_fill = p.alpha(p.sky_btn, 72);
     visuals.selection.stroke = Stroke::new(1.0, p.sky);
 
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+
     visuals.widgets.noninteractive.bg_fill = p.bg_panel;
     visuals.widgets.noninteractive.weak_bg_fill = p.bg_card;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.expansion = 0.0;
 
     visuals.widgets.inactive.bg_fill = p.bg_card;
     visuals.widgets.inactive.weak_bg_fill = p.bg_card;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = p.bg_elevated;
     visuals.widgets.hovered.weak_bg_fill = p.bg_elevated;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.alpha(p.sky, 160));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::TRANSPARENT);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = p.bg_hover;
     visuals.widgets.active.weak_bg_fill = p.bg_hover;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.sky);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, Color32::TRANSPARENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.expansion = 0.0;
 
     visuals.window_corner_radius = CornerRadius::same(14);
     visuals.window_stroke = Stroke::new(1.0, p.border);

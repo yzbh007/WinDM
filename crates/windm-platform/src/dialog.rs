@@ -66,28 +66,34 @@ pub fn pick_folder(initial_dir: Option<&str>) -> Option<String> {
 
 /// Open parent directory or highlight target file in Windows Explorer.
 pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
-    let path = Path::new(target_path);
+    let normalized = target_path.replace('/', "\\");
+    let path = Path::new(&normalized);
     let parent_dir = path
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| target_path.to_string());
+        .unwrap_or_else(|| normalized.clone());
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
+
         if !file_missing && path.exists() {
+            // Must use raw_arg so `/select,"path"` isn't wrapped as `"/select,path"` (which Explorer ignores!)
             let _ = Command::new("explorer.exe")
-                .arg(format!("/select,{}", target_path))
+                .raw_arg(format!("/select,\"{normalized}\""))
                 .spawn();
         } else if Path::new(&parent_dir).exists() {
-            let _ = Command::new("explorer.exe").arg(&parent_dir).spawn();
+            let _ = Command::new("explorer.exe")
+                .raw_arg(format!("\"{parent_dir}\""))
+                .spawn();
         }
     }
 
     if file_missing || !path.exists() {
         parent_dir
     } else {
-        target_path.to_string()
+        normalized
     }
 }

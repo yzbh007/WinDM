@@ -8,12 +8,12 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
     let ctx = ui.ctx().clone();
     let p = app.palette();
 
-    egui::Panel::top("topbar")
+    let panel_resp = egui::Panel::top("topbar")
         .exact_size(48.0)
+        .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .stroke(Stroke::new(1.0, p.border))
                 .inner_margin(Margin::symmetric(12, 0)),
         )
         .show(ui, |ui| {
@@ -92,7 +92,10 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                         Color32::WHITE,
                     );
                 }
-                if btn_resp.clicked() {
+                if btn_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     app.open_new_task_modal();
                 }
 
@@ -111,7 +114,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     )
                     .clicked()
                     {
-                        app.toggle_theme(&ctx);
+                        app.request_theme_toggle(&ctx);
                     }
 
                     ui.add_space(4.0);
@@ -144,4 +147,10 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                 });
             });
         });
+
+    let r = panel_resp.response.rect;
+    ui.painter().line_segment(
+        [egui::pos2(r.left(), r.bottom() - 0.5), egui::pos2(r.right(), r.bottom() - 0.5)],
+        Stroke::new(1.0, p.border),
+    );
 }

@@ -1,15 +1,15 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 use windm_core::{
-    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, EngineEvent, InspectorTab, Language,
-    MockEngine, NavView, Protocol, Task, TaskStatus, ThemeMode, ToastQueue,
+    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView, Protocol,
+    Task, TaskStatus, ThemeMode, ToastQueue,
 };
-use windm_platform::{
-    DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path, play_completion_chime,
-};
+use windm_platform::{DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path};
 
 use crate::i18n::{apply_language_and_fonts, detect_initial_language};
+use crate::runtime::EngineRuntime;
 use crate::theme::{Palette, apply_theme};
 use crate::ui;
 
@@ -76,7 +76,9 @@ pub enum DeleteConfirmState {
 
 pub struct WinDmApp {
     pub settings: AppSettings,
-    pub engine: MockEngine,
+    pub tasks: Vec<Task>,
+    pub dht_nodes: u32,
+    pub runtime: EngineRuntime,
     pub telemetry: ProcessTelemetry,
     pub backend_info: RenderBackendInfo,
     pub default_dir_disk: DiskSpaceInfo,
@@ -95,7 +97,8 @@ pub struct WinDmApp {
     pub delete_modal: DeleteConfirmState,
     pub toasts: ToastQueue,
 
-    last_sim_tick: Instant,
+    pending_theme_toggle: bool,
+    last_db_checkpoint: Instant,
     palette: Palette,
 }
 
@@ -103,19 +106,27 @@ impl WinDmApp {
     pub fn new(cc: &eframe::CreationContext<'_>, backend_info: RenderBackendInfo) -> Self {
         let initial_lang = detect_initial_language();
         let default_dir = default_download_dir();
-        let settings = AppSettings::with_defaults(default_dir.clone(), initial_lang);
+        let mut runtime = EngineRuntime::new();
+        let (settings, mut tasks) = runtime.load_initial_state(default_dir, initial_lang);
 
-        apply_language_and_fonts(&cc.egui_ctx, initial_lang);
+        apply_language_and_fonts(&cc.egui_ctx, settings.language);
         let palette = apply_theme(&cc.egui_ctx, settings.theme);
+        cc.egui_ctx
+            .send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
 
-        let engine = MockEngine::new(&default_dir);
-        let selected_task_id = engine.tasks.first().map(|t| t.id.clone());
-        let default_dir_disk = disk_free_space_for_path(&default_dir);
-        let new_task_modal = NewTaskModalState::new(&default_dir);
+        if settings.auto_resume {
+            runtime.reconcile_queue(&mut tasks, &settings);
+        }
+
+        let selected_task_id = tasks.first().map(|t| t.id.clone());
+        let default_dir_disk = disk_free_space_for_path(&settings.download_dir);
+        let new_task_modal = NewTaskModalState::new(&settings.download_dir);
 
         Self {
             settings,
-            engine,
+            tasks,
+            dht_nodes: 0,
+            runtime,
             telemetry: ProcessTelemetry::new(),
             backend_info,
             default_dir_disk,
@@ -131,7 +142,8 @@ impl WinDmApp {
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
             toasts: ToastQueue::default(),
-            last_sim_tick: Instant::now(),
+            pending_theme_toggle: false,
+            last_db_checkpoint: Instant::now(),
             palette,
         }
     }
@@ -140,21 +152,78 @@ impl WinDmApp {
         self.palette
     }
 
+    pub fn total_down_speed(&self) -> f64 {
+        self.tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Active)
+            .map(|t| t.down_speed)
+            .sum()
+    }
+
+    pub fn total_up_speed(&self) -> f64 {
+        self.tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Active || (t.status == TaskStatus::Completed && t.seeding))
+            .map(|t| t.up_speed)
+            .sum()
+    }
+
+    pub fn save_settings(&self) {
+        self.runtime.sync_rate_limit(&self.settings);
+        self.runtime.save_settings(&self.settings);
+    }
+
+    pub fn save_tasks(&self) {
+        self.runtime.save_tasks(&self.tasks);
+    }
+
+    pub fn reconcile_queue(&mut self) {
+        self.runtime.reconcile_queue(&mut self.tasks, &self.settings);
+    }
+
+    pub fn refresh_completed_files(&mut self) -> usize {
+        let mut missing = 0usize;
+        for task in &mut self.tasks {
+            if task.status == TaskStatus::Completed {
+                task.file_missing = !Path::new(&task.path).exists();
+                if task.file_missing {
+                    missing += 1;
+                }
+            }
+        }
+        self.save_tasks();
+        missing
+    }
+
     pub fn set_language(&mut self, ctx: &egui::Context, lang: Language) {
         if self.settings.language != lang {
             self.settings.language = lang;
             apply_language_and_fonts(ctx, lang);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
+            self.save_settings();
             self.toasts.push(format!("Language: {}", lang.native_name()));
+            ctx.request_repaint();
         }
     }
 
-    pub fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.settings.theme = match self.settings.theme {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-        };
-        self.palette = apply_theme(ctx, self.settings.theme);
+    /// Defer theme switch to the start of the next frame's `logic()` + immediate repaint
+    /// so every panel and `egui::Visuals` border switches atomically with zero flicker.
+    pub fn request_theme_toggle(&mut self, ctx: &egui::Context) {
+        self.pending_theme_toggle = true;
+        ctx.request_repaint();
+    }
+
+    fn apply_pending_theme_toggle(&mut self, ctx: &egui::Context) {
+        if self.pending_theme_toggle {
+            self.pending_theme_toggle = false;
+            self.settings.theme = match self.settings.theme {
+                ThemeMode::Dark => ThemeMode::Light,
+                ThemeMode::Light => ThemeMode::Dark,
+            };
+            self.palette = apply_theme(ctx, self.settings.theme);
+            self.save_settings();
+            ctx.request_repaint();
+        }
     }
 
     pub fn refresh_default_dir_disk(&mut self) {
@@ -169,8 +238,7 @@ impl WinDmApp {
 
     pub fn filtered_task_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        self.engine
-            .tasks
+        self.tasks
             .iter()
             .enumerate()
             .filter(|(_, task)| {
@@ -223,13 +291,13 @@ impl WinDmApp {
 
     pub fn selected_task(&self) -> Option<&Task> {
         if let Some(id) = &self.selected_task_id
-            && let Some(t) = self.engine.tasks.iter().find(|t| &t.id == id)
+            && let Some(t) = self.tasks.iter().find(|t| &t.id == id)
         {
             return Some(t);
         }
         self.filtered_task_indices()
             .first()
-            .and_then(|&idx| self.engine.tasks.get(idx))
+            .and_then(|&idx| self.tasks.get(idx))
     }
 
     fn tick_background_state(&mut self) {
@@ -237,19 +305,15 @@ impl WinDmApp {
         self.toasts.retain_alive(now);
         self.telemetry.sample_if_due(Duration::from_millis(1500));
 
-        if now.saturating_duration_since(self.last_sim_tick) >= Duration::from_secs(1) {
-            self.last_sim_tick = now;
-            let events = self.engine.tick_1s(&self.settings);
-            for ev in events {
-                match ev {
-                    EngineEvent::TaskCompleted { name, .. } => {
-                        if self.settings.sound_notify {
-                            play_completion_chime();
-                        }
-                        self.toasts.push(format!("下载完成：{name}"));
-                    }
-                }
-            }
+        self.runtime
+            .poll_events(&mut self.tasks, &self.settings, &mut self.toasts);
+
+        // Checkpoint active download segment bitmaps to SQLite WAL every 5s for crash-safe resume
+        if self.runtime.active_count() > 0
+            && now.saturating_duration_since(self.last_db_checkpoint) >= Duration::from_secs(5)
+        {
+            self.last_db_checkpoint = now;
+            self.save_tasks();
         }
     }
 
@@ -260,22 +324,30 @@ impl WinDmApp {
             return;
         }
 
-        let has_active_animation = self.engine.tasks.iter().any(|t| t.status == TaskStatus::Active)
+        let has_active_animation = self.tasks.iter().any(|t| t.status == TaskStatus::Active)
             || !self.toasts.is_empty()
             || self.dragging_task_id.is_some();
 
         if has_active_animation {
-            // ~15 Hz smooth pulsing chunks & toast fadeout
             ctx.request_repaint_after(Duration::from_millis(66));
         } else {
-            // Idle telemetry / simulation heartbeat
             ctx.request_repaint_after(Duration::from_millis(1000));
         }
     }
 }
 
 impl eframe::App for WinDmApp {
+    fn on_exit(&mut self) {
+        for t in &self.tasks {
+            if self.runtime.is_running(&t.id) {
+                self.runtime.pause_task(&t.id);
+            }
+        }
+        self.save_settings();
+        self.save_tasks();
+    }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_pending_theme_toggle(ctx);
         self.tick_background_state();
         self.schedule_repaint(ctx);
     }

@@ -4,7 +4,7 @@ use egui::{
 };
 use rust_i18n::t;
 use windm_core::{
-    BatchMode, DownloadingStatusFilter, NavView, Protocol, detect_protocol, expand_batch_urls, schedule_queue,
+    BatchMode, DownloadingStatusFilter, NavView, Protocol, Task, detect_protocol, expand_batch_urls,
 };
 use windm_platform::pick_folder;
 
@@ -466,6 +466,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             app.new_task_modal.save_dir.trim().to_string()
         };
         let use_auth = app.new_task_modal.use_auth;
+        let auth_user = app.new_task_modal.auth_user.clone();
+        let auth_pass = app.new_task_modal.auth_pass.clone();
 
         match app.new_task_modal.tab {
             NewTaskModalTab::Single => {
@@ -483,10 +485,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
                 let count = urls.len();
                 for u in &urls {
-                    let task = app
-                        .engine
-                        .create_task_from_url(u, &save_dir, &app.settings, use_auth);
-                    app.engine.tasks.push(task);
+                    let id = app.runtime.next_task_id();
+                    let task = Task::new_queued_from_url(
+                        id,
+                        u,
+                        &save_dir,
+                        &app.settings,
+                        use_auth,
+                        auth_user.clone(),
+                        auth_pass.clone(),
+                    );
+                    app.tasks.push(task);
                 }
                 app.new_task_modal.urls_text.clear();
                 app.toasts.push(format!("已添加 {count} 个下载任务到队列"));
@@ -499,10 +508,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
                 let count = urls.len();
                 for u in &urls {
-                    let task = app
-                        .engine
-                        .create_task_from_url(u, &save_dir, &app.settings, use_auth);
-                    app.engine.tasks.push(task);
+                    let id = app.runtime.next_task_id();
+                    let task = Task::new_queued_from_url(
+                        id,
+                        u,
+                        &save_dir,
+                        &app.settings,
+                        use_auth,
+                        auth_user.clone(),
+                        auth_pass.clone(),
+                    );
+                    app.tasks.push(task);
                 }
                 app.toasts
                     .push(format!("已批量添加 {count} 个任务（按 FIFO 队列调度）"));
@@ -511,7 +527,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
         app.current_view = NavView::Downloading;
         app.sub_status_filter = DownloadingStatusFilter::All;
-        schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+        if app.selected_task_id.is_none() {
+            app.selected_task_id = app.tasks.last().map(|t| t.id.clone());
+        }
+        app.reconcile_queue();
+        app.save_tasks();
         app.new_task_modal.open = false;
     }
 }

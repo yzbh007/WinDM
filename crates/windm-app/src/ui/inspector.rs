@@ -8,63 +8,51 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     let p = app.palette();
     let selected_id = app.selected_task().map(|t| t.id.clone());
 
-    Frame::NONE
+    let full_w = ui.available_width();
+    let drawer_h = ui.available_height().max(240.0);
+    let outer_resp = Frame::NONE
         .fill(p.bg_panel)
-        .stroke(Stroke::new(1.0, p.border))
         .show(ui, |ui| {
-            ui.set_min_height(240.0);
-            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_width(full_w);
+            ui.set_min_height(drawer_h);
 
-            // Inspector Header Tabs
-            Frame::NONE
-                .stroke(Stroke::new(1.0, p.border_subtle))
+            // Inspector Header Tabs (exact 36px height = h-9, gap-1 = 4px, zero-jitter custom tabs)
+            let hdr_resp = Frame::NONE
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let tabs = [
-                            (InspectorTab::Overview, t!("inspector_tab_overview")),
-                            (InspectorTab::Files, t!("inspector_tab_files")),
-                            (InspectorTab::Peers, t!("inspector_tab_peers")),
-                        ];
-                        for (tab, label) in tabs {
-                            let active = app.inspector_tab == tab;
-                            let btn = egui::Button::new(
-                                RichText::new(label.as_ref())
-                                    .size(11.5)
-                                    .color(if active { p.sky } else { p.text_secondary }),
-                            )
-                            .fill(if active {
-                                p.alpha(p.sky_btn, 36)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6));
-                            if ui.add(btn).clicked() {
-                                app.inspector_tab = tab;
+                    ui.set_min_width((full_w - 24.0).max(100.0));
+                    ui.allocate_ui_with_layout(
+                        vec2((full_w - 24.0).max(100.0), 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let tabs = [
+                                (InspectorTab::Overview, t!("inspector_tab_overview")),
+                                (InspectorTab::Files, t!("inspector_tab_files")),
+                                (InspectorTab::Peers, t!("inspector_tab_peers")),
+                            ];
+                            for (tab, label) in tabs {
+                                let active = app.inspector_tab == tab;
+                                if inspector_tab_btn(ui, &p, label.as_ref(), active) {
+                                    app.inspector_tab = tab;
+                                }
                             }
-                        }
-
-                        if let Some(id) = &selected_id
-                            && let Some(task) = app.engine.tasks.iter().find(|t| &t.id == id)
-                        {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&task.name)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
-                    });
+                        },
+                    );
                 });
+            let hr = hdr_resp.response.rect;
+            ui.painter().line_segment(
+                [
+                    pos2(hr.left(), hr.bottom() - 0.5),
+                    pos2(hr.left() + full_w, hr.bottom() - 0.5),
+                ],
+                Stroke::new(1.0, p.border),
+            );
 
-            // Inspector Body
+            // Inspector Body (exact symmetric 12px padding = p-3 across all 3 tabs)
             Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ScrollArea::vertical()
                     .id_salt("inspector_body_scroll")
                     .auto_shrink([false, false])
@@ -83,13 +71,14 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
 
                         match app.inspector_tab {
                             InspectorTab::Overview => {
-                                if let Some(task) = app.engine.tasks.iter().find(|t| t.id == id) {
+                                if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                                     render_overview(app, ui, task);
                                 }
                             }
                             InspectorTab::Files => {
+                                ui.spacing_mut().item_spacing.y = 6.0;
                                 let mut toast_msg: Option<String> = None;
-                                if let Some(task) = app.engine.tasks.iter_mut().find(|t| t.id == id) {
+                                if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                                     for file in &mut task.files {
                                         Frame::NONE
                                             .fill(p.bg_card)
@@ -145,7 +134,6 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                     );
                                                 });
                                             });
-                                        ui.add_space(4.0);
                                     }
                                 }
                                 if let Some(msg) = toast_msg {
@@ -153,7 +141,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                 }
                             }
                             InspectorTab::Peers => {
-                                if let Some(task) = app.engine.tasks.iter().find(|t| t.id == id) {
+                                if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                                     render_connections(app, ui, task);
                                 }
                             }
@@ -161,29 +149,64 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                     });
             });
         });
+    let or = outer_resp.response.rect;
+    ui.painter().line_segment(
+        [pos2(or.left(), or.top() + 0.5), pos2(or.right(), or.top() + 0.5)],
+        Stroke::new(1.0, p.border),
+    );
+}
+
+fn inspector_tab_btn(ui: &mut Ui, p: &crate::theme::Palette, label: &str, active: bool) -> bool {
+    let font = egui::FontId::proportional(11.5);
+    let fg = if active { p.sky } else { p.text_secondary };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let desired = vec2(galley.size().x + 20.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            p.alpha(p.sky_btn, 38)
+        } else if resp.hovered() {
+            p.bg_card
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
+        ui.painter().galley(
+            pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
     let p = app.palette();
     let total_w = ui.available_width();
     let gap = 12.0;
-    let left_w = ((total_w - gap) * 0.58).max(260.0);
+    let left_w = ((total_w - gap) * 0.583).max(260.0);
     let right_w = (total_w - gap - left_w).max(180.0);
+    let card_h = ui.available_height().clamp(146.0, 180.0);
 
+    ui.spacing_mut().item_spacing.x = gap;
     ui.horizontal_top(|ui| {
         // Left card: Chunk / Piece Map + Metadata
         ui.allocate_ui_with_layout(
-            vec2(left_w, 162.0),
+            vec2(left_w, card_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 Frame::NONE
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(10))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width((left_w - 20.0).max(200.0));
-                        ui.set_min_height(142.0);
+                        ui.set_width((left_w - 24.0).max(200.0));
+                        ui.set_min_height(card_h - 24.0);
                         ui.vertical(|ui| {
                             let slots = task.buckets.len().max(1);
                             let is_mapped = task.total_pieces as usize > slots;
@@ -282,21 +305,19 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
             },
         );
 
-        ui.add_space(gap);
-
         // Right card: Real-time Throughput Sparkline
         ui.allocate_ui_with_layout(
-            vec2(right_w, 162.0),
+            vec2(right_w, card_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 Frame::NONE
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(10))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width((right_w - 20.0).max(160.0));
-                        ui.set_min_height(142.0);
+                        ui.set_width((right_w - 24.0).max(160.0));
+                        ui.set_min_height(card_h - 24.0);
                         ui.vertical(|ui| {
                             let stroke_col = if task.proto.is_p2p() {
                                 p.violet
@@ -320,9 +341,10 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                                 });
                             });
 
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
+                            let plot_h = (card_h - 56.0).max(88.0);
                             let (plot_rect, _) =
-                                ui.allocate_exact_size(vec2(ui.available_width(), 108.0), Sense::hover());
+                                ui.allocate_exact_size(vec2(ui.available_width(), plot_h), Sense::hover());
                             paint_sparkline(
                                 ui.painter(),
                                 plot_rect,

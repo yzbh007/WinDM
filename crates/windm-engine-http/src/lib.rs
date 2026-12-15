@@ -1,0 +1,7 @@
+pub mod downloader;
+pub mod transport;
+
+pub use downloader::{
+    HttpDownloadOutcome, HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, download_http_task,
+};
+pub use transport::{ProxyConfig, test_proxy_connectivity};

@@ -150,10 +150,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 delete_local_file,
                 ..
             } => {
-                app.engine.tasks.retain(|t| t.id != task_id);
-                if app.selected_task_id.as_deref() == Some(task_id.as_str()) {
-                    app.selected_task_id = app.engine.tasks.first().map(|t| t.id.clone());
+                if delete_local_file
+                    && let Some(t) = app.tasks.iter().find(|t| t.id == task_id)
+                {
+                    app.runtime.delete_local_files(vec![t.path.clone()]);
                 }
+                app.tasks.retain(|t| t.id != task_id);
+                if app.selected_task_id.as_deref() == Some(task_id.as_str()) {
+                    app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
+                }
+                app.save_tasks();
                 let msg = if delete_local_file {
                     format!("已删除记录与本地文件：{task_name}")
                 } else {
@@ -165,12 +171,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 count,
                 delete_local_files,
             } => {
-                app.engine.tasks.retain(|t| t.status != TaskStatus::Completed);
-                if let Some(sel) = &app.selected_task_id
-                    && !app.engine.tasks.iter().any(|t| &t.id == sel)
-                {
-                    app.selected_task_id = app.engine.tasks.first().map(|t| t.id.clone());
+                if delete_local_files {
+                    let paths: Vec<String> = app
+                        .tasks
+                        .iter()
+                        .filter(|t| t.status == TaskStatus::Completed)
+                        .map(|t| t.path.clone())
+                        .collect();
+                    app.runtime.delete_local_files(paths);
                 }
+                app.tasks.retain(|t| t.status != TaskStatus::Completed);
+                if let Some(sel) = &app.selected_task_id
+                    && !app.tasks.iter().any(|t| &t.id == sel)
+                {
+                    app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
+                }
+                app.save_tasks();
                 let msg = if delete_local_files {
                     format!("已清空 {count} 条记录并删除本地文件")
                 } else {

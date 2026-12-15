@@ -3,7 +3,7 @@ use egui::{
     Ui, vec2,
 };
 use rust_i18n::t;
-use windm_core::{AppSettings, Language, NavView, PreallocMode, ProxyMode, schedule_queue};
+use windm_core::{AppSettings, Language, NavView, PreallocMode, ProxyMode};
 use windm_platform::{pick_folder, play_completion_chime};
 
 use crate::app::WinDmApp;
@@ -99,12 +99,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 .changed()
                                             {
                                                 app.refresh_default_dir_disk();
+                                                app.save_settings();
                                             }
                                             if ui.button(t!("modal_browse_dir").as_ref()).clicked()
                                                 && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
                                             {
                                                 app.settings.download_dir = dir.clone();
                                                 app.refresh_default_dir_disk();
+                                                app.save_settings();
                                                 app.toasts.push(format!("已切换默认目录：{dir}"));
                                             }
                                         });
@@ -143,6 +145,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.checkbox(&mut app.settings.auto_resume, "").changed() {
+                                            app.save_settings();
                                             app.toasts.push(if app.settings.auto_resume {
                                                 "已开启启动自动续传"
                                             } else {
@@ -172,7 +175,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         );
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.checkbox(&mut app.settings.sound_notify, "");
+                                        if ui.checkbox(&mut app.settings.sound_notify, "").changed() {
+                                            app.save_settings();
+                                        }
                                         if ui.button(t!("settings_test_sound").as_ref()).clicked() {
                                             play_completion_chime();
                                             app.toasts.push("已播放下载完成提示音");
@@ -195,7 +200,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         .add(DragValue::new(&mut app.settings.max_down_tasks).range(1..=10))
                                         .changed()
                                     {
-                                        schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+                                        app.save_settings();
+                                        app.reconcile_queue();
                                         app.toasts
                                             .push(format!("最大同时下载数已设为 {}", app.settings.max_down_tasks));
                                     }
@@ -209,6 +215,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         .add(DragValue::new(&mut app.settings.max_up_tasks).range(1..=10))
                                         .changed()
                                     {
+                                        app.save_settings();
                                         app.toasts
                                             .push(format!("最大同时上传数已设为 {}", app.settings.max_up_tasks));
                                     }
@@ -237,6 +244,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                         });
                                     if app.settings.default_threads != prev_threads {
+                                        app.save_settings();
                                         app.toasts
                                             .push(format!("默认分片线程数已设为 {}", app.settings.default_threads));
                                     }
@@ -247,11 +255,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                 ui.add_space(6.0);
 
                                 ui.columns(2, |cols| {
+                                    let mut limit_changed = false;
                                     cols[0].horizontal(|ui| {
-                                        ui.checkbox(
-                                            &mut app.settings.down_limit_on,
-                                            RichText::new(t!("settings_down_limit").as_ref()).strong().size(12.0),
-                                        );
+                                        if ui
+                                            .checkbox(
+                                                &mut app.settings.down_limit_on,
+                                                RichText::new(t!("settings_down_limit").as_ref()).strong().size(12.0),
+                                            )
+                                            .changed()
+                                        {
+                                            limit_changed = true;
+                                        }
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             ui.label(
                                                 RichText::new(format!("{} MB/s", app.settings.down_limit_mb))
@@ -263,20 +277,30 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     });
                                     cols[0].scope(|ui| {
                                         style_slider(ui, &p, p.sky_btn);
-                                        ui.add_enabled(
-                                            app.settings.down_limit_on,
-                                            Slider::new(&mut app.settings.down_limit_mb, 5..=200)
-                                                .step_by(5.0)
-                                                .trailing_fill(true)
-                                                .show_value(false),
-                                        );
+                                        if ui
+                                            .add_enabled(
+                                                app.settings.down_limit_on,
+                                                Slider::new(&mut app.settings.down_limit_mb, 5..=200)
+                                                    .step_by(5.0)
+                                                    .trailing_fill(true)
+                                                    .show_value(false),
+                                            )
+                                            .changed()
+                                        {
+                                            limit_changed = true;
+                                        }
                                     });
 
                                     cols[1].horizontal(|ui| {
-                                        ui.checkbox(
-                                            &mut app.settings.up_limit_on,
-                                            RichText::new(t!("settings_up_limit").as_ref()).strong().size(12.0),
-                                        );
+                                        if ui
+                                            .checkbox(
+                                                &mut app.settings.up_limit_on,
+                                                RichText::new(t!("settings_up_limit").as_ref()).strong().size(12.0),
+                                            )
+                                            .changed()
+                                        {
+                                            limit_changed = true;
+                                        }
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             ui.label(
                                                 RichText::new(format!("{} MB/s", app.settings.up_limit_mb))
@@ -288,14 +312,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     });
                                     cols[1].scope(|ui| {
                                         style_slider(ui, &p, p.violet);
-                                        ui.add_enabled(
-                                            app.settings.up_limit_on,
-                                            Slider::new(&mut app.settings.up_limit_mb, 1..=50)
-                                                .step_by(1.0)
-                                                .trailing_fill(true)
-                                                .show_value(false),
-                                        );
+                                        if ui
+                                            .add_enabled(
+                                                app.settings.up_limit_on,
+                                                Slider::new(&mut app.settings.up_limit_mb, 1..=50)
+                                                    .step_by(1.0)
+                                                    .trailing_fill(true)
+                                                    .show_value(false),
+                                            )
+                                            .changed()
+                                        {
+                                            limit_changed = true;
+                                        }
                                     });
+                                    if limit_changed {
+                                        app.save_settings();
+                                    }
                                 });
                             });
 
@@ -313,24 +345,39 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                 ui.columns(5, |cols| {
                                     for (idx, (mode, label)) in modes.iter().enumerate() {
                                         let active = app.settings.proxy_mode == *mode;
-                                        let btn = egui::Button::new(
-                                            RichText::new(label.as_ref())
-                                                .size(11.5)
-                                                .color(if active { p.sky } else { p.text_secondary }),
-                                        )
-                                        .fill(if active {
-                                            p.alpha(p.sky_btn, 36)
-                                        } else {
-                                            p.bg_card
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0,
-                                            if active { p.sky } else { p.border },
-                                        ))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .min_size(vec2(cols[idx].available_width(), 30.0));
-                                        if cols[idx].add(btn).clicked() {
+                                        let col_ui = &mut cols[idx];
+                                        let desired = vec2(col_ui.available_width(), 30.0);
+                                        let (rect, resp) = col_ui.allocate_exact_size(desired, Sense::click());
+                                        if col_ui.is_rect_visible(rect) {
+                                            let fill = if active {
+                                                p.alpha(p.sky_btn, 36)
+                                            } else if resp.hovered() {
+                                                p.bg_elevated
+                                            } else {
+                                                p.bg_card
+                                            };
+                                            let stroke = Stroke::new(
+                                                1.0,
+                                                if active { p.sky } else { p.border },
+                                            );
+                                            col_ui.painter().rect(
+                                                rect,
+                                                CornerRadius::same(8),
+                                                fill,
+                                                stroke,
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            col_ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                label.as_ref(),
+                                                egui::FontId::proportional(11.5),
+                                                if active { p.sky } else { p.text_secondary },
+                                            );
+                                        }
+                                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             app.settings.proxy_mode = *mode;
+                                            app.save_settings();
                                             app.toasts.push(format!("代理模式已切换：{}", label.as_ref()));
                                         }
                                     }
@@ -360,20 +407,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(7));
                                         if ui.add(test_btn).clicked() {
-                                            let h = if app.settings.proxy_host.is_empty() {
-                                                "127.0.0.1"
-                                            } else {
-                                                &app.settings.proxy_host
-                                            };
-                                            let port = if app.settings.proxy_port.is_empty() {
-                                                "7890"
-                                            } else {
-                                                &app.settings.proxy_port
-                                            };
-                                            app.toasts.push(format!(
-                                                "{} 代理 {h}:{port} 连通性测试成功 (22 ms)",
-                                                app.settings.proxy_mode.protocol_tag()
-                                            ));
+                                            app.save_settings();
+                                            app.runtime.test_proxy(&app.settings);
                                         }
                                     });
                                     ui.add_space(4.0);
@@ -465,6 +500,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                         });
                                     if app.settings.write_cache_mb != prev_cache {
+                                        app.save_settings();
                                         app.toasts
                                             .push(format!("写合并缓存已设为 {} MB", app.settings.write_cache_mb));
                                     }
@@ -495,6 +531,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             );
                                         });
                                     if app.settings.prealloc_mode != prev_prealloc {
+                                        app.save_settings();
                                         app.toasts.push("预分配策略已更新");
                                     }
                                 });

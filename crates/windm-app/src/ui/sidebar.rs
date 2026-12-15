@@ -9,18 +9,24 @@ const SIDEBAR_WIDTH: f32 = 192.0;
 
 pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
     let p = app.palette();
-    egui::Panel::left("docked_sidebar")
+    let panel_resp = egui::Panel::left("docked_sidebar")
         .exact_size(SIDEBAR_WIDTH)
         .resizable(false)
+        .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .stroke(Stroke::new(1.0, p.border))
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| {
             render_sidebar_contents(app, ui, false);
         });
+
+    let r = panel_resp.response.rect;
+    ui.painter().line_segment(
+        [pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())],
+        Stroke::new(1.0, p.border),
+    );
 }
 
 /// Floating overlay drawer for narrow windows (787px–1023px): covers the right content area
@@ -65,13 +71,11 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
 fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool) {
     let p = app.palette();
     let dl_count = app
-        .engine
         .tasks
         .iter()
         .filter(|t| t.status.is_downloading_view())
         .count();
     let done_count = app
-        .engine
         .tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Completed)
@@ -119,8 +123,13 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool)
         let remain = (ui.available_height() - 68.0).max(8.0);
         ui.add_space(remain);
 
-        ui.separator();
-        ui.add_space(4.0);
+        // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
+        let (sep_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [pos2(sep_r.left() - 10.0, sep_r.center().y), pos2(sep_r.right() + 10.0, sep_r.center().y)],
+            Stroke::new(1.0, p.border),
+        );
+        ui.add_space(6.0);
 
         if nav_item(
             ui,
@@ -222,5 +231,5 @@ fn nav_item(
         }
     }
 
-    resp.clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

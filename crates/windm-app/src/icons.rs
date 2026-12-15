@@ -152,27 +152,55 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Icon::Refresh => {
-            let r = s * 0.30;
-            let pts: Vec<Pos2> = (0..=14)
+            // Lucide refresh-cw: two clean opposing arcs + crisp V arrowheads
+            let r = s * 0.34;
+            let top_arc: Vec<Pos2> = (0..=10)
                 .map(|i| {
-                    let a = -0.5 + (i as f32 / 14.0) * 5.0;
+                    let a = -2.65 + (i as f32 / 10.0) * 2.35;
                     pos2(c.x + a.cos() * r, c.y + a.sin() * r)
                 })
                 .collect();
-            painter.add(egui::Shape::line(pts, stroke));
-            let tip = pos2(c.x + (-0.5_f32).cos() * r, c.y + (-0.5_f32).sin() * r);
-            painter.line_segment([tip, pos2(tip.x - s * 0.16, tip.y - s * 0.04)], stroke);
-            painter.line_segment([tip, pos2(tip.x + s * 0.03, tip.y - s * 0.18)], stroke);
+            let bot_arc: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = 0.49 + (i as f32 / 10.0) * 2.35;
+                    pos2(c.x + a.cos() * r, c.y + a.sin() * r)
+                })
+                .collect();
+            painter.add(egui::Shape::line(top_arc, stroke));
+            painter.add(egui::Shape::line(bot_arc, stroke));
+            // Top-right arrowhead
+            let tr = pos2(c.x + (-0.30_f32).cos() * r, c.y + (-0.30_f32).sin() * r);
+            painter.line_segment([tr, pos2(tr.x, tr.y - s * 0.20)], stroke);
+            painter.line_segment([tr, pos2(tr.x - s * 0.20, tr.y)], stroke);
+            // Bottom-left arrowhead
+            let bl = pos2(c.x + (2.84_f32).cos() * r, c.y + (2.84_f32).sin() * r);
+            painter.line_segment([bl, pos2(bl.x, bl.y + s * 0.20)], stroke);
+            painter.line_segment([bl, pos2(bl.x + s * 0.20, bl.y)], stroke);
         }
         Icon::Eraser => {
-            let r = Rect::from_center_size(c, vec2(s * 0.62, s * 0.42));
-            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Middle);
-            painter.line_segment([pos2(c.x, r.top()), pos2(c.x, r.bottom())], stroke);
+            // Lucide eraser: tilted block + split crease + bottom baseline
+            let pts = vec![
+                pos2(c.x - s * 0.04, c.y - s * 0.34),
+                pos2(c.x + s * 0.36, c.y + s * 0.02),
+                pos2(c.x + s * 0.06, c.y + s * 0.34),
+                pos2(c.x - s * 0.20, c.y + s * 0.34),
+                pos2(c.x - s * 0.36, c.y + s * 0.14),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.line_segment(
+                [pos2(c.x - s * 0.20, c.y - s * 0.14), pos2(c.x + s * 0.14, c.y + s * 0.20)],
+                stroke,
+            );
+            painter.line_segment(
+                [pos2(c.x + s * 0.04, c.y + s * 0.34), pos2(c.x + s * 0.36, c.y + s * 0.34)],
+                stroke,
+            );
         }
         Icon::PanelBottom => {
-            let r = Rect::from_center_size(c, vec2(s * 0.72, s * 0.64));
-            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Middle);
-            let y = r.bottom() - r.height() * 0.34;
+            // Lucide panel-bottom: rounded frame with lower horizontal split
+            let r = Rect::from_center_size(c, vec2(s * 0.76, s * 0.72));
+            painter.rect_stroke(r, 2.5, stroke, egui::StrokeKind::Middle);
+            let y = r.bottom() - r.height() * 0.32;
             painter.line_segment([pos2(r.left(), y), pos2(r.right(), y)], stroke);
         }
         Icon::GripVertical => {
@@ -196,36 +224,55 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)], stroke);
         }
         Icon::Trash => {
-            // Lid bar + top handle + tapered bin body + 2 inner ribs (Lucide trash-2)
-            let lid_y = c.y - s * 0.22;
+            // Lucide trash-2: overhanging lid, small top handle, tapered trapezoid body, 2 inner ribs
+            let lid_y = c.y - s * 0.20;
             let bot_y = c.y + s * 0.36;
-            // Handle
-            let handle = Rect::from_min_max(
-                pos2(c.x - s * 0.13, lid_y - s * 0.14),
-                pos2(c.x + s * 0.13, lid_y),
-            );
-            painter.rect_stroke(handle, 1.5, stroke, egui::StrokeKind::Middle);
-            // Lid line
-            painter.line_segment([pos2(c.x - s * 0.34, lid_y), pos2(c.x + s * 0.34, lid_y)], stroke);
-            // Bin body
-            let body = Rect::from_min_max(
-                pos2(c.x - s * 0.24, lid_y),
-                pos2(c.x + s * 0.24, bot_y),
-            );
-            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Middle);
-            // Two vertical ribs
-            let rib_top = lid_y + s * 0.14;
-            let rib_bot = bot_y - s * 0.12;
-            painter.line_segment([pos2(c.x - s * 0.09, rib_top), pos2(c.x - s * 0.09, rib_bot)], stroke);
-            painter.line_segment([pos2(c.x + s * 0.09, rib_top), pos2(c.x + s * 0.09, rib_bot)], stroke);
+            // Small top handle arch
+            painter.add(egui::Shape::line(
+                vec![
+                    pos2(c.x - s * 0.13, lid_y),
+                    pos2(c.x - s * 0.13, lid_y - s * 0.14),
+                    pos2(c.x + s * 0.13, lid_y - s * 0.14),
+                    pos2(c.x + s * 0.13, lid_y),
+                ],
+                stroke,
+            ));
+            // Overhanging lid bar
+            painter.line_segment([pos2(c.x - s * 0.36, lid_y), pos2(c.x + s * 0.36, lid_y)], stroke);
+            // Tapered trapezoid body
+            painter.add(egui::Shape::line(
+                vec![
+                    pos2(c.x - s * 0.27, lid_y),
+                    pos2(c.x - s * 0.22, bot_y),
+                    pos2(c.x + s * 0.22, bot_y),
+                    pos2(c.x + s * 0.27, lid_y),
+                ],
+                stroke,
+            ));
+            // Two vertical ribs inside
+            let rib_top = lid_y + s * 0.15;
+            let rib_bot = bot_y - s * 0.13;
+            painter.line_segment([pos2(c.x - s * 0.09, rib_top), pos2(c.x - s * 0.08, rib_bot)], stroke);
+            painter.line_segment([pos2(c.x + s * 0.09, rib_top), pos2(c.x + s * 0.08, rib_bot)], stroke);
         }
         Icon::FolderOpen => {
-            let r = Rect::from_center_size(c, vec2(s * 0.72, s * 0.52));
-            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Middle);
-            painter.line_segment(
-                [pos2(r.left(), r.top() + s * 0.14), pos2(r.right(), r.top() + s * 0.14)],
-                stroke,
-            );
+            // Lucide folder-open: back folder tab + angled open front flap
+            let back = vec![
+                pos2(c.x - s * 0.36, c.y + s * 0.30),
+                pos2(c.x - s * 0.36, c.y - s * 0.28),
+                pos2(c.x - s * 0.06, c.y - s * 0.28),
+                pos2(c.x + s * 0.04, c.y - s * 0.16),
+                pos2(c.x + s * 0.32, c.y - s * 0.16),
+                pos2(c.x + s * 0.32, c.y - s * 0.02),
+            ];
+            painter.add(egui::Shape::line(back, stroke));
+            let front = vec![
+                pos2(c.x - s * 0.36, c.y + s * 0.30),
+                pos2(c.x - s * 0.24, c.y - s * 0.02),
+                pos2(c.x + s * 0.40, c.y - s * 0.02),
+                pos2(c.x + s * 0.28, c.y + s * 0.30),
+            ];
+            painter.add(egui::Shape::closed_line(front, stroke));
         }
         Icon::AlertTriangle => {
             let top = pos2(c.x, rect.top() + s * 0.14);
@@ -334,5 +381,6 @@ pub fn icon_button(
             if hovered { hover_color } else { icon_color },
         );
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
 }

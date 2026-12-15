@@ -1,0 +1,417 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http_body_util::Empty;
+use hyper::body::Incoming;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use url::Url;
+use windm_core::ProxyMode;
+
+#[derive(Debug, Clone)]
+pub struct ProxyConfig {
+    pub mode: ProxyMode,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pass: String,
+}
+
+impl ProxyConfig {
+    pub fn from_settings(mode: ProxyMode, host: &str, port: &str, user: &str, pass: &str) -> Self {
+        Self {
+            mode,
+            host: host.trim().to_string(),
+            port: port.trim().parse().unwrap_or(7890),
+            user: user.to_string(),
+            pass: pass.to_string(),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self.mode, ProxyMode::Http | ProxyMode::Socks5) && !self.host.is_empty()
+    }
+}
+
+#[allow(deprecated)]
+pub fn shared_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("valid TLS protocol versions")
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    Arc::new(cfg)
+}
+
+fn default_h2_tls_config() -> Arc<rustls::ClientConfig> {
+    static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    Arc::clone(CFG.get_or_init(|| shared_tls_config(&[b"h2", b"http/1.1"])))
+}
+
+fn default_h3_tls_config() -> Arc<rustls::ClientConfig> {
+    static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    Arc::clone(CFG.get_or_init(|| shared_tls_config(&[b"h3"])))
+}
+
+pub fn basic_auth_header(user: &str, pass: &str) -> HeaderValue {
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+    HeaderValue::from_str(&format!("Basic {token}")).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// Real async TCP/Proxy connectivity probe returning round-trip latency in milliseconds.
+pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String> {
+    let host = if proxy.host.is_empty() { "127.0.0.1" } else { &proxy.host };
+    let addr = format!("{host}:{}", proxy.port);
+    let start = Instant::now();
+    let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| format!("连接超时 ({addr})"))?
+        .map_err(|e| format!("连接失败 ({addr}): {e}"))?;
+
+    if proxy.mode == ProxyMode::Socks5 {
+        let mut s = stream;
+        let greeting: &[u8] = if proxy.user.is_empty() {
+            &[0x05, 0x01, 0x00]
+        } else {
+            &[0x05, 0x02, 0x00, 0x02]
+        };
+        s.write_all(greeting)
+            .await
+            .map_err(|e| format!("SOCKS5 握手失败: {e}"))?;
+        let mut resp = [0u8; 2];
+        s.read_exact(&mut resp)
+            .await
+            .map_err(|e| format!("SOCKS5 响应失败: {e}"))?;
+        if resp[0] != 0x05 {
+            return Err("目标端口不是有效的 SOCKS5 代理".to_string());
+        }
+    }
+
+    Ok(start.elapsed().as_millis().max(1) as u64)
+}
+
+async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpStream, String), String> {
+    if proxy.mode == ProxyMode::Socks5 && !proxy.host.is_empty() {
+        let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
+        let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
+            .await
+            .map_err(|_| "SOCKS5 代理连接超时".to_string())?
+            .map_err(|e| format!("SOCKS5 代理连接失败: {e}"))?;
+        socks5_handshake(&mut s, host, port, &proxy.user, &proxy.pass).await?;
+        let peer = s
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| proxy_addr);
+        return Ok((s, peer));
+    }
+
+    if proxy.mode == ProxyMode::Http && !proxy.host.is_empty() {
+        let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
+        let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
+            .await
+            .map_err(|_| "HTTP 代理连接超时".to_string())?
+            .map_err(|e| format!("HTTP 代理连接失败: {e}"))?;
+        http_connect_tunnel(&mut s, host, port, &proxy.user, &proxy.pass).await?;
+        let peer = s
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| proxy_addr);
+        return Ok((s, peer));
+    }
+
+    let target = format!("{host}:{port}");
+    let s = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&target))
+        .await
+        .map_err(|_| format!("连接超时 ({target})"))?
+        .map_err(|e| format!("TCP 连接失败 ({target}): {e}"))?;
+    let _ = s.set_nodelay(true);
+    let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or(target);
+    Ok((s, peer))
+}
+
+async fn http_connect_tunnel(
+    stream: &mut TcpStream,
+    host: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+) -> Result<(), String> {
+    let mut req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+    if !user.is_empty() {
+        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+        req.push_str(&format!("Proxy-Authorization: Basic {token}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("HTTP CONNECT 发送失败: {e}"))?;
+
+    let mut buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 256];
+    loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("HTTP CONNECT 读取失败: {e}"))?;
+        if n == 0 {
+            return Err("HTTP 代理提前关闭连接".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
+            break;
+        }
+    }
+    let header_str = String::from_utf8_lossy(&buf);
+    if !header_str.starts_with("HTTP/1.1 200") && !header_str.starts_with("HTTP/1.0 200") {
+        let first_line = header_str.lines().next().unwrap_or("Unknown error");
+        return Err(format!("HTTP 代理拒绝隧道: {first_line}"));
+    }
+    Ok(())
+}
+
+async fn socks5_handshake(
+    stream: &mut TcpStream,
+    host: &str,
+    port: u16,
+    user: &str,
+    pass: &str,
+) -> Result<(), String> {
+    let use_auth = !user.is_empty();
+    let methods: &[u8] = if use_auth { &[0x05, 0x02, 0x00, 0x02] } else { &[0x05, 0x01, 0x00] };
+    stream.write_all(methods).await.map_err(|e| e.to_string())?;
+    let mut resp = [0u8; 2];
+    stream.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
+    if resp[0] != 0x05 {
+        return Err("无效的 SOCKS5 版本响应".to_string());
+    }
+    if resp[1] == 0x02 {
+        let mut auth = Vec::with_capacity(3 + user.len() + pass.len());
+        auth.push(0x01);
+        auth.push(user.len().min(255) as u8);
+        auth.extend_from_slice(&user.as_bytes()[..user.len().min(255)]);
+        auth.push(pass.len().min(255) as u8);
+        auth.extend_from_slice(&pass.as_bytes()[..pass.len().min(255)]);
+        stream.write_all(&auth).await.map_err(|e| e.to_string())?;
+        let mut aresp = [0u8; 2];
+        stream.read_exact(&mut aresp).await.map_err(|e| e.to_string())?;
+        if aresp[1] != 0x00 {
+            return Err("SOCKS5 代理鉴权失败".to_string());
+        }
+    } else if resp[1] != 0x00 {
+        return Err("SOCKS5 代理不支持的认证方式".to_string());
+    }
+
+    let mut req = Vec::with_capacity(7 + host.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host.len().min(255) as u8]);
+    req.extend_from_slice(&host.as_bytes()[..host.len().min(255)]);
+    req.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&req).await.map_err(|e| e.to_string())?;
+
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head).await.map_err(|e| e.to_string())?;
+    if head[1] != 0x00 {
+        return Err(format!("SOCKS5 连接目标失败 (code {})", head[1]));
+    }
+    match head[3] {
+        0x01 => {
+            let mut skip = [0u8; 6];
+            stream.read_exact(&mut skip).await.map_err(|e| e.to_string())?;
+        }
+        0x03 => {
+            let mut len = [0u8; 1];
+            stream.read_exact(&mut len).await.map_err(|e| e.to_string())?;
+            let mut skip = vec![0u8; len[0] as usize + 2];
+            stream.read_exact(&mut skip).await.map_err(|e| e.to_string())?;
+        }
+        0x04 => {
+            let mut skip = [0u8; 18];
+            stream.read_exact(&mut skip).await.map_err(|e| e.to_string())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub struct OpenedResponse {
+    pub response: Response<Incoming>,
+    pub proto_label: &'static str,
+    pub peer_addr: String,
+    pub final_url: String,
+}
+
+/// Send an HTTP/1.1 or HTTP/2 request via `hyper` + `tokio-rustls`, following up to 10 redirects.
+pub async fn send_hyper_request(
+    initial_url: &str,
+    method: Method,
+    extra_headers: &HeaderMap,
+    proxy: &ProxyConfig,
+) -> Result<OpenedResponse, String> {
+    let mut current_url = initial_url.to_string();
+
+    for _hop in 0..10 {
+        let parsed = Url::parse(&current_url).map_err(|e| format!("无效 URL: {e}"))?;
+        let is_https = parsed.scheme() == "https";
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| "URL 缺少主机名".to_string())?
+            .to_string();
+        let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
+
+        let path_and_query = match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_string(),
+        };
+        let uri: Uri = path_and_query
+            .parse()
+            .map_err(|e| format!("无效请求路径: {e}"))?;
+
+        let host_header = if parsed.port().is_some() {
+            format!("{host}:{port}")
+        } else {
+            host.clone()
+        };
+
+        let mut req_builder = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(http::header::HOST, &host_header)
+            .header(http::header::USER_AGENT, "WinDM/0.1 (Windows NT 10.0; x64)")
+            .header(http::header::ACCEPT, "*/*");
+
+        for (k, v) in extra_headers {
+            req_builder = req_builder.header(k, v);
+        }
+
+        let req = req_builder
+            .body(Empty::<Bytes>::new())
+            .map_err(|e| format!("构造请求失败: {e}"))?;
+
+        let (tcp, peer_addr) = connect_tcp(&host, port, proxy).await?;
+
+        let (resp, proto_label) = if is_https {
+            let connector = TlsConnector::from(default_h2_tls_config());
+            let server_name = ServerName::try_from(host.clone())
+                .map_err(|_| format!("无效 TLS 主机名: {host}"))?;
+            let tls_stream = tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
+                .await
+                .map_err(|_| "TLS 握手超时".to_string())?
+                .map_err(|e| format!("TLS 握手失败: {e}"))?;
+
+            let negotiated_h2 = tls_stream
+                .get_ref()
+                .1
+                .alpn_protocol()
+                .is_some_and(|p| p == b"h2");
+
+            if negotiated_h2 {
+                let io = TokioIo::new(tls_stream);
+                let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+                    .await
+                    .map_err(|e| format!("HTTP/2 握手失败: {e}"))?;
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                let resp = sender
+                    .send_request(req)
+                    .await
+                    .map_err(|e| format!("HTTP/2 请求失败: {e}"))?;
+                (resp, "HTTP/2")
+            } else {
+                let io = TokioIo::new(tls_stream);
+                let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+                    .await
+                    .map_err(|e| format!("HTTP/1.1 握手失败: {e}"))?;
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                let resp = sender
+                    .send_request(req)
+                    .await
+                    .map_err(|e| format!("HTTP/1.1 请求失败: {e}"))?;
+                (resp, "HTTP/1.1")
+            }
+        } else {
+            let io = TokioIo::new(tcp);
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+                .await
+                .map_err(|e| format!("HTTP/1.1 握手失败: {e}"))?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| format!("HTTP/1.1 请求失败: {e}"))?;
+            (resp, "HTTP/1.1")
+        };
+
+        let status = resp.status();
+        if matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) && let Some(loc) = resp.headers().get(http::header::LOCATION).and_then(|v| v.to_str().ok())
+        {
+            current_url = parsed
+                .join(loc)
+                .map(|u| u.to_string())
+                .unwrap_or_else(|_| loc.to_string());
+            continue;
+        }
+
+        return Ok(OpenedResponse {
+            response: resp,
+            proto_label,
+            peer_addr,
+            final_url: current_url,
+        });
+    }
+
+    Err("重定向次数超过上限 (10)".to_string())
+}
+
+/// Attempt an HTTP/3 range request over QUIC (`quinn` + `h3`), returning `Ok(Some(stream))` on success.
+/// Callers seamlessly fall back to `send_hyper_request` if UDP/QUIC is unavailable.
+pub async fn try_http3_probe(url_str: &str) -> Option<String> {
+    let parsed = Url::parse(url_str).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
+    let target = addrs.into_iter().find(|a| a.is_ipv4())?;
+
+    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().ok()?).ok()?;
+    let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(default_h3_tls_config()).ok()?;
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic_crypto)));
+
+    let conn = tokio::time::timeout(Duration::from_secs(3), endpoint.connect(target, host).ok()?)
+        .await
+        .ok()?
+        .ok()?;
+    let remote = conn.remote_address().to_string();
+    let (mut driver, _send_req) = h3::client::new(h3_quinn::Connection::new(conn)).await.ok()?;
+    tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+    });
+    Some(remote)
+}

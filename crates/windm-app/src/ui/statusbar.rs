@@ -7,15 +7,15 @@ use crate::app::WinDmApp;
 pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
     let p = app.palette();
     let sample = app.telemetry.current();
-    let total_down = app.engine.total_down_speed();
-    let total_up = app.engine.total_up_speed();
+    let total_down = app.total_down_speed();
+    let total_up = app.total_up_speed();
 
-    egui::Panel::bottom("statusbar")
+    let panel_resp = egui::Panel::bottom("statusbar")
         .exact_size(28.0)
+        .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .stroke(Stroke::new(1.0, p.border))
                 .inner_margin(Margin::symmetric(12, 0)),
         )
         .show(ui, |ui| {
@@ -74,7 +74,7 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                         .color(p.text_muted),
                 );
                 ui.label(
-                    RichText::new(app.engine.dht_nodes.to_string())
+                    RichText::new(app.dht_nodes.to_string())
                         .monospace()
                         .size(11.0)
                         .color(p.text_primary),
@@ -120,4 +120,10 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                 });
             });
         });
+
+    let r = panel_resp.response.rect;
+    ui.painter().line_segment(
+        [egui::pos2(r.left(), r.top() + 0.5), egui::pos2(r.right(), r.top() + 0.5)],
+        Stroke::new(1.0, p.border),
+    );
 }

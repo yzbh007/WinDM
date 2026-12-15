@@ -10,6 +10,7 @@ rust_i18n::i18n!("../../locales", fallback = "zh-CN");
 mod app;
 mod i18n;
 mod icons;
+mod runtime;
 mod theme;
 mod ui;
 

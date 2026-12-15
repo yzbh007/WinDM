@@ -4,7 +4,7 @@ use egui::{
 use rust_i18n::t;
 use windm_core::{
     CompletedProtoFilter, DownloadingStatusFilter, NavView, Protocol, Task, TaskStatus, format_eta, format_size_mb,
-    format_speed_mbps, prioritize_task, reorder_task, schedule_queue,
+    format_speed_mbps, reorder_task,
 };
 use windm_platform::open_in_explorer;
 
@@ -25,11 +25,16 @@ enum RowAction {
 
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     let p = app.palette();
+    ui.spacing_mut().item_spacing.y = 0.0;
 
-    // 1. Subheader bar (filter pills on left, batch actions + inspector toggle on right, single centered baseline)
-    Frame::NONE
-        .fill(p.bg_panel)
-        .stroke(Stroke::new(1.0, p.border))
+    // 1. Subheader bar (single crisp 1px bottom border, no 4-sided box stroke)
+    let sub_bg = if p.is_dark {
+        Color32::from_rgb(0x0d, 0x11, 0x18)
+    } else {
+        Color32::from_rgb(0xf8, 0xfa, 0xfc)
+    };
+    let sub_resp = Frame::NONE
+        .fill(sub_bg)
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
@@ -71,9 +76,14 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                 },
             );
         });
+    let sr = sub_resp.response.rect;
+    ui.painter().line_segment(
+        [pos2(sr.left(), sr.bottom() - 0.5), pos2(sr.right(), sr.bottom() - 0.5)],
+        Stroke::new(1.0, p.border),
+    );
 
     // 2. Reserve bottom 240px for inspector if open
-    let inspector_h = if app.inspector_open { 244.0 } else { 0.0 };
+    let inspector_h = if app.inspector_open { 240.0 } else { 0.0 };
     let list_h = (ui.available_height() - inspector_h).max(120.0);
 
     // 3. Scrollable Task List
@@ -106,11 +116,11 @@ fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
     );
     ui.add_space(4.0);
 
-    let all = app.engine.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
-    let active = app.engine.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
-    let queued = app.engine.tasks.iter().filter(|t| t.status == TaskStatus::Queued).count();
-    let paused = app.engine.tasks.iter().filter(|t| t.status == TaskStatus::Paused).count();
-    let failed = app.engine.tasks.iter().filter(|t| t.status == TaskStatus::Failed).count();
+    let all = app.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
+    let active = app.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
+    let queued = app.tasks.iter().filter(|t| t.status == TaskStatus::Queued).count();
+    let paused = app.tasks.iter().filter(|t| t.status == TaskStatus::Paused).count();
+    let failed = app.tasks.iter().filter(|t| t.status == TaskStatus::Failed).count();
 
     let pills = [
         (DownloadingStatusFilter::All, t!("filter_all"), all),
@@ -138,7 +148,6 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
     ui.add_space(4.0);
 
     let done: Vec<&Task> = app
-        .engine
         .tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Completed)
@@ -166,20 +175,44 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
 
 fn filter_pill(ui: &mut Ui, app: &WinDmApp, label: &str, count: usize, active: bool) -> bool {
     let p = app.palette();
-    let fill = if active { p.sky_btn } else { p.bg_card };
-    let stroke = if active { Stroke::NONE } else { Stroke::new(1.0, p.border) };
-    let text_color = if active { Color32::WHITE } else { p.text_secondary };
+    let text = format!("{label}  {count}");
+    let font = egui::FontId::proportional(11.0);
+    let fg = if active { Color32::WHITE } else { p.text_secondary };
+    let galley = ui.painter().layout_no_wrap(text, font, fg);
+    let desired = vec2(galley.size().x + 16.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
-    let btn = egui::Button::new(
-        RichText::new(format!("{label}  {count}"))
-            .size(11.0)
-            .color(text_color),
-    )
-    .fill(fill)
-    .stroke(stroke)
-    .corner_radius(CornerRadius::same(6));
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let fill = if active {
+            p.sky_btn
+        } else if hovered {
+            p.bg_elevated
+        } else {
+            p.bg_card
+        };
+        let stroke = if active {
+            Stroke::new(1.0, p.sky_btn)
+        } else if hovered {
+            Stroke::new(1.0, p.alpha(p.sky, 140))
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
 
-    ui.add(btn).clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
@@ -194,14 +227,15 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.bg_elevated,
     ) {
         let mut n = 0usize;
-        for task in &mut app.engine.tasks {
+        for task in &mut app.tasks {
             if task.status == TaskStatus::Failed {
                 task.status = TaskStatus::Queued;
                 task.error_msg.clear();
                 n += 1;
             }
         }
-        schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+        app.reconcile_queue();
+        app.save_tasks();
         app.toasts.push(if n > 0 {
             format!("已重试 {n} 个失败任务")
         } else {
@@ -218,13 +252,14 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.bg_elevated,
     ) {
         let mut n = 0usize;
-        for task in &mut app.engine.tasks {
+        for task in &mut app.tasks {
             if task.status == TaskStatus::Paused {
                 task.status = TaskStatus::Queued;
                 n += 1;
             }
         }
-        schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+        app.reconcile_queue();
+        app.save_tasks();
         app.toasts.push(if n > 0 {
             format!("已继续 {n} 个暂停任务")
         } else {
@@ -241,13 +276,22 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.bg_elevated,
     ) {
         let mut n = 0usize;
-        for task in &mut app.engine.tasks {
+        let mut to_pause = Vec::new();
+        for task in &mut app.tasks {
             if matches!(task.status, TaskStatus::Active | TaskStatus::Queued) {
+                if task.status == TaskStatus::Active {
+                    to_pause.push(task.id.clone());
+                }
                 task.status = TaskStatus::Paused;
                 task.down_speed = 0.0;
+                task.connections.clear();
                 n += 1;
             }
         }
+        for id in to_pause {
+            app.runtime.pause_task(&id);
+        }
+        app.save_tasks();
         app.toasts.push(if n > 0 {
             format!("已暂停 {n} 个任务")
         } else {
@@ -268,7 +312,6 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.alpha(p.rose, 32),
     ) {
         let count = app
-            .engine
             .tasks
             .iter()
             .filter(|t| t.status == TaskStatus::Completed)
@@ -291,12 +334,7 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         Color32::TRANSPARENT,
         p.bg_elevated,
     ) {
-        let missing = app
-            .engine
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Completed && t.file_missing)
-            .count();
+        let missing = app.refresh_completed_files();
         app.toasts
             .push(format!("已刷新本地文件状态（检测到 {missing} 个外部已删除文件）"));
     }
@@ -330,7 +368,7 @@ fn icon_text_btn(
             fg,
         );
     }
-    resp.clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
@@ -361,7 +399,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     let mut dragged_label: Option<String> = None;
 
     for idx in indices {
-        let task = &app.engine.tasks[idx];
+        let task = &app.tasks[idx];
         let task_id = task.id.clone();
         let selected = app.selected_task_id.as_deref() == Some(task_id.as_str());
         let is_dragged = app.dragging_task_id.as_deref() == Some(task_id.as_str());
@@ -371,10 +409,14 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         let is_missing = task.file_missing && task.status == TaskStatus::Completed;
 
         let card_fill = if selected { p.bg_card } else { p.bg_panel };
+        let card_id = ui.scope_id().with(("task_row_body", &task_id));
+        let prev_hovered = ui.ctx().memory(|m| m.data.get_temp::<bool>(card_id).unwrap_or(false));
         let card_stroke = if is_dragged {
             Stroke::new(1.5, p.sky_btn_hover)
         } else if selected {
             Stroke::new(1.2, p.alpha(p.sky, 175))
+        } else if prev_hovered {
+            Stroke::new(1.0, p.bg_hover)
         } else {
             Stroke::new(1.0, p.border)
         };
@@ -836,11 +878,10 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         // Row click ONLY covers middle body_rect so it NEVER steals clicks from action buttons or drag handle!
         let card_rect = frame_resp.response.rect;
         if body_rect.is_positive() {
-            let row_sense = ui.interact(
-                body_rect,
-                ui.scope_id().with(("task_row_body", &task_id)),
-                Sense::click(),
-            );
+            let row_sense = ui
+                .interact(body_rect, card_id, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.ctx().memory_mut(|m| m.data.insert_temp(card_id, row_sense.hovered()));
             if row_sense.clicked() && pending_action.is_none() && app.dragging_task_id.is_none() {
                 pending_action = Some(RowAction::Select(task_id.clone()));
             }
@@ -885,8 +926,9 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     // Complete drag-and-drop on pointer release
     if primary_released && let Some(drag_id) = app.dragging_task_id.take() {
         if let Some((target_id, insert_before)) = drop_target
-            && let Some(moved_name) = reorder_task(&mut app.engine.tasks, &drag_id, &target_id, insert_before)
+            && let Some(moved_name) = reorder_task(&mut app.tasks, &drag_id, &target_id, insert_before)
         {
+            app.save_tasks();
             app.toasts.push(format!("已调整任务顺序：{moved_name}"));
         }
     }
@@ -904,53 +946,60 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
             app.inspector_open = true;
         }
         RowAction::Prioritize(id) => {
-            if let Some(name) = prioritize_task(&mut app.engine.tasks, &id, app.settings.max_down_tasks) {
+            if let Some(name) = app.runtime.prioritize_task(&mut app.tasks, &id, &app.settings) {
                 app.toasts.push(format!("已插队优先下载：{name}"));
             }
         }
         RowAction::Pause(id) => {
-            if let Some(task) = app.engine.tasks.iter_mut().find(|t| t.id == id) {
+            app.runtime.pause_task(&id);
+            if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                 task.status = TaskStatus::Paused;
                 task.down_speed = 0.0;
+                task.connections.clear();
                 let name = task.name.clone();
-                schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+                app.reconcile_queue();
+                app.save_tasks();
                 app.toasts.push(format!("已暂停：{name}"));
             }
         }
         RowAction::Resume(id) => {
-            if let Some(task) = app.engine.tasks.iter_mut().find(|t| t.id == id) {
+            if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                 task.status = TaskStatus::Queued;
                 task.error_msg.clear();
                 let name = task.name.clone();
-                schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+                app.reconcile_queue();
+                app.save_tasks();
                 app.toasts.push(format!("已重新加入队列：{name}"));
             }
         }
         RowAction::RemoveIncomplete(id) => {
-            if let Some(pos) = app.engine.tasks.iter().position(|t| t.id == id) {
-                let removed = app.engine.tasks.remove(pos);
+            if let Some(pos) = app.tasks.iter().position(|t| t.id == id) {
+                let removed = app.tasks.remove(pos);
+                let part_path = removed.part_path();
+                app.runtime.cancel_and_cleanup(&id, part_path);
                 if app.selected_task_id.as_deref() == Some(id.as_str()) {
-                    app.selected_task_id = app.engine.tasks.first().map(|t| t.id.clone());
+                    app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
                 }
-                schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+                app.reconcile_queue();
+                app.save_tasks();
                 app.toasts
                     .push(format!("已移除任务并在后台清理临时文件：{}", removed.name));
             }
         }
         RowAction::ToggleSeed(id) => {
-            if let Some(task) = app.engine.tasks.iter_mut().find(|t| t.id == id) {
+            if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                 task.seeding = !task.seeding;
-                task.up_speed = if task.seeding { 4.2 } else { 0.0 };
                 let msg = if task.seeding {
-                    format!("已开始做种：{}", task.name)
+                    format!("已标记做种（阶段 3 librqbit 生效）：{}", task.name)
                 } else {
                     format!("已停止做种：{}", task.name)
                 };
+                app.save_tasks();
                 app.toasts.push(msg);
             }
         }
         RowAction::OpenFolder(id) => {
-            if let Some(task) = app.engine.tasks.iter().find(|t| t.id == id) {
+            if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                 let opened = open_in_explorer(&task.path, task.file_missing);
                 let msg = if task.file_missing {
                     format!("打开所在目录：{opened}")
@@ -961,7 +1010,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
             }
         }
         RowAction::DeleteCompleted(id) => {
-            if let Some(task) = app.engine.tasks.iter().find(|t| t.id == id) {
+            if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                 app.delete_modal = DeleteConfirmState::Single {
                     task_id: task.id.clone(),
                     task_name: task.name.clone(),

@@ -1,0 +1,11 @@
+[package]
+name = "windm-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windm-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

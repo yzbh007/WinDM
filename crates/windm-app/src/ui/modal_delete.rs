@@ -1,0 +1,184 @@
+use egui::{Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, Window, vec2};
+use rust_i18n::t;
+use windm_core::TaskStatus;
+
+use crate::app::{DeleteConfirmState, WinDmApp};
+use crate::icons::{Icon, paint_icon};
+
+pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
+    let p = app.palette();
+
+    // Modal backdrop
+    Area::new(Id::unique("delete_confirm_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 125));
+            if resp.clicked() {
+                app.delete_modal = DeleteConfirmState::Closed;
+            }
+        });
+
+    let mut cancel = false;
+    let mut confirm = false;
+
+    Window::new("delete_confirm_modal_win")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .fixed_size(vec2(380.0, 0.0))
+        .order(Order::Foreground)
+        .frame(
+            Frame::NONE
+                .fill(p.bg_panel)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(16)),
+        )
+        .show(ctx, |ui| {
+            let (title, subtitle, chk_label, chk_disabled) = match &app.delete_modal {
+                DeleteConfirmState::Single {
+                    task_name,
+                    file_missing,
+                    ..
+                } => (
+                    if *file_missing {
+                        t!("delete_title_missing").into_owned()
+                    } else {
+                        t!("delete_title_single").into_owned()
+                    },
+                    task_name.clone(),
+                    if *file_missing {
+                        t!("delete_chk_missing").into_owned()
+                    } else {
+                        t!("delete_chk_single").into_owned()
+                    },
+                    *file_missing,
+                ),
+                DeleteConfirmState::ClearCompleted { count, .. } => (
+                    t!("delete_title_clear").into_owned(),
+                    format!("当前共有 {count} 条已完成记录，确认全部清空吗？"),
+                    t!("delete_chk_clear").into_owned(),
+                    false,
+                ),
+                DeleteConfirmState::Closed => return,
+            };
+
+            ui.horizontal_top(|ui| {
+                let (icon_box, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(icon_box, CornerRadius::same(10), p.alpha(p.rose, 38));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(icon_box.center(), vec2(18.0, 18.0)),
+                    Icon::AlertTriangle,
+                    p.rose,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).strong().size(14.0).color(p.text_primary));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(subtitle).size(11.5).color(p.text_secondary));
+                });
+            });
+
+            ui.add_space(10.0);
+
+            Frame::NONE
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add_enabled_ui(!chk_disabled, |ui| match &mut app.delete_modal {
+                        DeleteConfirmState::Single { delete_local_file, .. } => {
+                            ui.checkbox(delete_local_file, chk_label);
+                        }
+                        DeleteConfirmState::ClearCompleted { delete_local_files, .. } => {
+                            ui.checkbox(delete_local_files, chk_label);
+                        }
+                        DeleteConfirmState::Closed => {}
+                    });
+                });
+
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let confirm_btn = egui::Button::new(
+                    RichText::new(t!("delete_confirm_btn").as_ref())
+                        .size(12.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(p.rose)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(76.0, 28.0));
+                if ui.add(confirm_btn).clicked() {
+                    confirm = true;
+                }
+
+                let cancel_btn = egui::Button::new(
+                    RichText::new(t!("modal_cancel").as_ref())
+                        .size(12.0)
+                        .color(p.text_primary),
+                )
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(64.0, 28.0));
+                if ui.add(cancel_btn).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+    if cancel {
+        app.delete_modal = DeleteConfirmState::Closed;
+        return;
+    }
+
+    if confirm {
+        let state = std::mem::replace(&mut app.delete_modal, DeleteConfirmState::Closed);
+        match state {
+            DeleteConfirmState::Single {
+                task_id,
+                task_name,
+                delete_local_file,
+                ..
+            } => {
+                app.engine.tasks.retain(|t| t.id != task_id);
+                if app.selected_task_id.as_deref() == Some(task_id.as_str()) {
+                    app.selected_task_id = app.engine.tasks.first().map(|t| t.id.clone());
+                }
+                let msg = if delete_local_file {
+                    format!("已删除记录与本地文件：{task_name}")
+                } else {
+                    format!("已移除记录：{task_name}")
+                };
+                app.toasts.push(msg);
+            }
+            DeleteConfirmState::ClearCompleted {
+                count,
+                delete_local_files,
+            } => {
+                app.engine.tasks.retain(|t| t.status != TaskStatus::Completed);
+                if let Some(sel) = &app.selected_task_id
+                    && !app.engine.tasks.iter().any(|t| &t.id == sel)
+                {
+                    app.selected_task_id = app.engine.tasks.first().map(|t| t.id.clone());
+                }
+                let msg = if delete_local_files {
+                    format!("已清空 {count} 条记录并删除本地文件")
+                } else {
+                    format!("已清空 {count} 条已完成记录")
+                };
+                app.toasts.push(msg);
+            }
+            DeleteConfirmState::Closed => {}
+        }
+    }
+}

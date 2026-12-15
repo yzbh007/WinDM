@@ -1,0 +1,93 @@
+use std::path::Path;
+
+/// Open native Win32 `IFileOpenDialog` in folder-picker mode.
+pub fn pick_folder(initial_dir: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Shell::{
+            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+            SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+        };
+        use windows::core::PCWSTR;
+
+        unsafe {
+            let coinit = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = coinit.is_ok();
+
+            let result = (|| -> Option<String> {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let opts = dialog.GetOptions().ok()?;
+                dialog
+                    .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                    .ok()?;
+
+                if let Some(dir) = initial_dir
+                    && Path::new(dir).is_dir()
+                {
+                    let wide: Vec<u16> = OsStr::new(dir).encode_wide().chain(std::iter::once(0)).collect();
+                    if let Ok(folder_item) =
+                        SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                    {
+                        let _ = dialog.SetFolder(&folder_item);
+                    }
+                }
+
+                if dialog.Show(None).is_err() {
+                    return None;
+                }
+
+                let item = dialog.GetResult().ok()?;
+                let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path_str = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0 as *const _));
+                path_str
+            })();
+
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
+        None
+    }
+}
+
+/// Open parent directory or highlight target file in Windows Explorer.
+pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
+    let path = Path::new(target_path);
+    let parent_dir = path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| target_path.to_string());
+
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        if !file_missing && path.exists() {
+            let _ = Command::new("explorer.exe")
+                .arg(format!("/select,{}", target_path))
+                .spawn();
+        } else if Path::new(&parent_dir).exists() {
+            let _ = Command::new("explorer.exe").arg(&parent_dir).spawn();
+        }
+    }
+
+    if file_missing || !path.exists() {
+        parent_dir
+    } else {
+        target_path.to_string()
+    }
+}

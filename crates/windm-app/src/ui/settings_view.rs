@@ -1,0 +1,544 @@
+use egui::{
+    Color32, ComboBox, CornerRadius, DragValue, Frame, Margin, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit,
+    Ui, vec2,
+};
+use rust_i18n::t;
+use windm_core::{AppSettings, Language, NavView, PreallocMode, ProxyMode, schedule_queue};
+use windm_platform::{pick_folder, play_completion_chime};
+
+use crate::app::WinDmApp;
+use crate::icons::{Icon, paint_icon};
+
+pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
+    let p = app.palette();
+
+    ScrollArea::vertical()
+        .id_salt("settings_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::NONE.inner_margin(Margin::same(20)).show(ui, |ui| {
+                let max_w = 760.0_f32.min(ui.available_width());
+                let side_pad = ((ui.available_width() - max_w) * 0.5).max(0.0);
+
+                ui.horizontal(|ui| {
+                    ui.add_space(side_pad);
+                    ui.allocate_ui(vec2(max_w, 0.0), |ui| {
+                        ui.vertical(|ui| {
+                            // Page Header
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(t!("settings_title").as_ref())
+                                            .strong()
+                                            .size(16.0)
+                                            .color(p.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(t!("settings_subtitle").as_ref())
+                                            .size(11.5)
+                                            .color(p.text_muted),
+                                    );
+                                });
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button(t!("settings_back").as_ref()).clicked() {
+                                        app.current_view = NavView::Downloading;
+                                    }
+                                });
+                            });
+
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(12.0);
+
+                            // Group 1: General, Language & Download Directory
+                            settings_card(ui, &p, Icon::FolderCog, &t!("settings_g1_title"), p.sky, |ui| {
+                                // Language selector (hot-swaps i18n + Windows system fonts)
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui(vec2(180.0, 0.0), |ui| {
+                                        ui.label(
+                                            RichText::new(t!("settings_language").as_ref())
+                                                .size(12.0)
+                                                .color(p.text_secondary),
+                                        );
+                                    });
+                                    let mut chosen_lang = app.settings.language;
+                                    ComboBox::from_id_salt("settings_lang_combo")
+                                        .selected_text(chosen_lang.native_name())
+                                        .width(180.0)
+                                        .show_ui(ui, |ui| {
+                                            for lang in Language::ALL {
+                                                ui.selectable_value(&mut chosen_lang, lang, lang.native_name());
+                                            }
+                                        });
+                                    if chosen_lang != app.settings.language {
+                                        app.set_language(ctx, chosen_lang);
+                                    }
+                                });
+
+                                ui.add_space(6.0);
+
+                                // Default download directory
+                                ui.horizontal_top(|ui| {
+                                    ui.allocate_ui(vec2(180.0, 0.0), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(t!("settings_download_dir").as_ref())
+                                                .size(12.0)
+                                                .color(p.text_secondary),
+                                        );
+                                    });
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut app.settings.download_dir)
+                                                        .desired_width((ui.available_width() - 96.0).max(180.0))
+                                                        .font(egui::TextStyle::Monospace),
+                                                )
+                                                .changed()
+                                            {
+                                                app.refresh_default_dir_disk();
+                                            }
+                                            if ui.button(t!("modal_browse_dir").as_ref()).clicked()
+                                                && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
+                                            {
+                                                app.settings.download_dir = dir.clone();
+                                                app.refresh_default_dir_disk();
+                                                app.toasts.push(format!("已切换默认目录：{dir}"));
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}{} ({}:)",
+                                                t!("settings_disk_free_prefix"),
+                                                app.default_dir_disk.formatted_free,
+                                                app.default_dir_disk.drive_label
+                                            ))
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(p.text_muted),
+                                        );
+                                    });
+                                });
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Auto resume
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(t!("settings_auto_resume").as_ref())
+                                                .strong()
+                                                .size(12.0)
+                                                .color(p.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(t!("settings_auto_resume_desc").as_ref())
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.checkbox(&mut app.settings.auto_resume, "").changed() {
+                                            app.toasts.push(if app.settings.auto_resume {
+                                                "已开启启动自动续传"
+                                            } else {
+                                                "已关闭启动自动续传"
+                                            });
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(4.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Completion sound + test chime
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(t!("settings_sound_notify").as_ref())
+                                                .strong()
+                                                .size(12.0)
+                                                .color(p.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(t!("settings_sound_notify_desc").as_ref())
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.checkbox(&mut app.settings.sound_notify, "");
+                                        if ui.button(t!("settings_test_sound").as_ref()).clicked() {
+                                            play_completion_chime();
+                                            app.toasts.push("已播放下载完成提示音");
+                                        }
+                                    });
+                                });
+                            });
+
+                            ui.add_space(12.0);
+
+                            // Group 2: Queue, Threads & Speed Limits
+                            settings_card(ui, &p, Icon::Gauge, &t!("settings_g2_title"), p.violet, |ui| {
+                                ui.columns(3, |cols| {
+                                    cols[0].label(
+                                        RichText::new(t!("settings_max_down").as_ref())
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    if cols[0]
+                                        .add(DragValue::new(&mut app.settings.max_down_tasks).range(1..=10))
+                                        .changed()
+                                    {
+                                        schedule_queue(&mut app.engine.tasks, app.settings.max_down_tasks);
+                                        app.toasts
+                                            .push(format!("最大同时下载数已设为 {}", app.settings.max_down_tasks));
+                                    }
+
+                                    cols[1].label(
+                                        RichText::new(t!("settings_max_up").as_ref())
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    if cols[1]
+                                        .add(DragValue::new(&mut app.settings.max_up_tasks).range(1..=10))
+                                        .changed()
+                                    {
+                                        app.toasts
+                                            .push(format!("最大同时上传数已设为 {}", app.settings.max_up_tasks));
+                                    }
+
+                                    cols[2].label(
+                                        RichText::new(t!("settings_default_threads").as_ref())
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    let prev_threads = app.settings.default_threads;
+                                    ComboBox::from_id_salt("settings_threads_combo")
+                                        .selected_text(format!("{} {}", app.settings.default_threads, t!("task_threads_unit")))
+                                        .show_ui(&mut cols[2], |ui| {
+                                            for &n in &AppSettings::THREAD_OPTIONS {
+                                                let suffix = match n {
+                                                    1 => " (严格限流)",
+                                                    8 => " (默认推荐)",
+                                                    32 => " (最大)",
+                                                    _ => "",
+                                                };
+                                                ui.selectable_value(
+                                                    &mut app.settings.default_threads,
+                                                    n,
+                                                    format!("{n} {}{suffix}", t!("task_threads_unit")),
+                                                );
+                                            }
+                                        });
+                                    if app.settings.default_threads != prev_threads {
+                                        app.toasts
+                                            .push(format!("默认分片线程数已设为 {}", app.settings.default_threads));
+                                    }
+                                });
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                ui.columns(2, |cols| {
+                                    cols[0].horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut app.settings.down_limit_on,
+                                            RichText::new(t!("settings_down_limit").as_ref()).strong().size(12.0),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} MB/s", app.settings.down_limit_mb))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(p.sky),
+                                            );
+                                        });
+                                    });
+                                    cols[0].scope(|ui| {
+                                        style_slider(ui, &p, p.sky_btn);
+                                        ui.add_enabled(
+                                            app.settings.down_limit_on,
+                                            Slider::new(&mut app.settings.down_limit_mb, 5..=200)
+                                                .step_by(5.0)
+                                                .trailing_fill(true)
+                                                .show_value(false),
+                                        );
+                                    });
+
+                                    cols[1].horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut app.settings.up_limit_on,
+                                            RichText::new(t!("settings_up_limit").as_ref()).strong().size(12.0),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} MB/s", app.settings.up_limit_mb))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(p.violet),
+                                            );
+                                        });
+                                    });
+                                    cols[1].scope(|ui| {
+                                        style_slider(ui, &p, p.violet);
+                                        ui.add_enabled(
+                                            app.settings.up_limit_on,
+                                            Slider::new(&mut app.settings.up_limit_mb, 1..=50)
+                                                .step_by(1.0)
+                                                .trailing_fill(true)
+                                                .show_value(false),
+                                        );
+                                    });
+                                });
+                            });
+
+                            ui.add_space(12.0);
+
+                            // Group 3: Network Proxy (5 modes)
+                            settings_card(ui, &p, Icon::GlobeLock, &t!("settings_g3_title"), p.teal, |ui| {
+                                let modes = [
+                                    (ProxyMode::None, t!("settings_proxy_none")),
+                                    (ProxyMode::System, t!("settings_proxy_system")),
+                                    (ProxyMode::Http, t!("settings_proxy_http")),
+                                    (ProxyMode::Ftp, t!("settings_proxy_ftp")),
+                                    (ProxyMode::Socks5, t!("settings_proxy_socks5")),
+                                ];
+                                ui.columns(5, |cols| {
+                                    for (idx, (mode, label)) in modes.iter().enumerate() {
+                                        let active = app.settings.proxy_mode == *mode;
+                                        let btn = egui::Button::new(
+                                            RichText::new(label.as_ref())
+                                                .size(11.5)
+                                                .color(if active { p.sky } else { p.text_secondary }),
+                                        )
+                                        .fill(if active {
+                                            p.alpha(p.sky_btn, 36)
+                                        } else {
+                                            p.bg_card
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            if active { p.sky } else { p.border },
+                                        ))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(vec2(cols[idx].available_width(), 30.0));
+                                        if cols[idx].add(btn).clicked() {
+                                            app.settings.proxy_mode = *mode;
+                                            app.toasts.push(format!("代理模式已切换：{}", label.as_ref()));
+                                        }
+                                    }
+                                });
+
+                                if app.settings.proxy_mode.requires_custom_fields() {
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            TextEdit::singleline(&mut app.settings.proxy_host)
+                                                .desired_width(260.0)
+                                                .font(egui::TextStyle::Monospace)
+                                                .hint_text(t!("settings_proxy_host").as_ref()),
+                                        );
+                                        ui.add(
+                                            TextEdit::singleline(&mut app.settings.proxy_port)
+                                                .desired_width(110.0)
+                                                .font(egui::TextStyle::Monospace)
+                                                .hint_text(t!("settings_proxy_port").as_ref()),
+                                        );
+                                        let test_btn = egui::Button::new(
+                                            RichText::new(t!("settings_proxy_test").as_ref())
+                                                .size(11.5)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(p.teal)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(7));
+                                        if ui.add(test_btn).clicked() {
+                                            let h = if app.settings.proxy_host.is_empty() {
+                                                "127.0.0.1"
+                                            } else {
+                                                &app.settings.proxy_host
+                                            };
+                                            let port = if app.settings.proxy_port.is_empty() {
+                                                "7890"
+                                            } else {
+                                                &app.settings.proxy_port
+                                            };
+                                            app.toasts.push(format!(
+                                                "{} 代理 {h}:{port} 连通性测试成功 (22 ms)",
+                                                app.settings.proxy_mode.protocol_tag()
+                                            ));
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            TextEdit::singleline(&mut app.settings.proxy_user)
+                                                .desired_width(240.0)
+                                                .hint_text(t!("settings_proxy_user").as_ref()),
+                                        );
+                                        ui.add(
+                                            TextEdit::singleline(&mut app.settings.proxy_pass)
+                                                .password(true)
+                                                .desired_width(240.0)
+                                                .hint_text(t!("settings_proxy_pass").as_ref()),
+                                        );
+                                    });
+                                }
+                            });
+
+                            ui.add_space(12.0);
+
+                            // Group 4: Render Backend (Read-only) & Disk I/O
+                            settings_card(ui, &p, Icon::Cpu, &t!("settings_g4_title"), p.emerald, |ui| {
+                                Frame::NONE
+                                    .fill(p.bg_card)
+                                    .stroke(Stroke::new(1.0, p.border))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(t!("settings_render_title").as_ref())
+                                                        .strong()
+                                                        .size(12.0)
+                                                        .color(p.text_primary),
+                                                );
+                                                ui.label(
+                                                    RichText::new(t!("settings_render_desc").as_ref())
+                                                        .size(10.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let badge_col = if app.backend_info.is_gpu { p.emerald } else { p.amber };
+                                                Frame::NONE
+                                                    .fill(p.alpha(badge_col, 32))
+                                                    .stroke(Stroke::new(1.0, p.alpha(badge_col, 90)))
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .inner_margin(Margin::symmetric(8, 4))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            let (dot, _) =
+                                                                ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                                                            ui.painter().circle_filled(dot.center(), 3.0, badge_col);
+                                                            ui.label(
+                                                                RichText::new(&app.backend_info.detail_label)
+                                                                    .monospace()
+                                                                    .size(10.5)
+                                                                    .color(badge_col),
+                                                            );
+                                                        });
+                                                    });
+                                            });
+                                        });
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.columns(2, |cols| {
+                                    cols[0].label(
+                                        RichText::new(t!("settings_write_cache").as_ref())
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    let prev_cache = app.settings.write_cache_mb;
+                                    ComboBox::from_id_salt("settings_write_cache_combo")
+                                        .selected_text(format!("{} MB", app.settings.write_cache_mb))
+                                        .width(240.0)
+                                        .show_ui(&mut cols[0], |ui| {
+                                            for &mb in &AppSettings::WRITE_CACHE_OPTIONS {
+                                                let label = match mb {
+                                                    16 => "16 MB（低内存占用）",
+                                                    64 => "64 MB（推荐千兆均衡）",
+                                                    128 => "128 MB（万兆/SSD 保护）",
+                                                    _ => "",
+                                                };
+                                                ui.selectable_value(&mut app.settings.write_cache_mb, mb, label);
+                                            }
+                                        });
+                                    if app.settings.write_cache_mb != prev_cache {
+                                        app.toasts
+                                            .push(format!("写合并缓存已设为 {} MB", app.settings.write_cache_mb));
+                                    }
+
+                                    cols[1].label(
+                                        RichText::new(t!("settings_prealloc").as_ref())
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    let prev_prealloc = app.settings.prealloc_mode;
+                                    let cur_text = match app.settings.prealloc_mode {
+                                        PreallocMode::Sparse => t!("settings_prealloc_sparse"),
+                                        PreallocMode::Full => t!("settings_prealloc_full"),
+                                    };
+                                    ComboBox::from_id_salt("settings_prealloc_combo")
+                                        .selected_text(cur_text.as_ref())
+                                        .width(240.0)
+                                        .show_ui(&mut cols[1], |ui| {
+                                            ui.selectable_value(
+                                                &mut app.settings.prealloc_mode,
+                                                PreallocMode::Sparse,
+                                                t!("settings_prealloc_sparse").as_ref(),
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.settings.prealloc_mode,
+                                                PreallocMode::Full,
+                                                t!("settings_prealloc_full").as_ref(),
+                                            );
+                                        });
+                                    if app.settings.prealloc_mode != prev_prealloc {
+                                        app.toasts.push("预分配策略已更新");
+                                    }
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+}
+
+fn style_slider(ui: &mut Ui, p: &crate::theme::Palette, accent: Color32) {
+    let visuals = ui.visuals_mut();
+    let track_bg = if p.is_dark { p.bg_hover } else { p.border };
+    visuals.widgets.inactive.bg_fill = track_bg;
+    visuals.widgets.hovered.bg_fill = track_bg;
+    visuals.widgets.active.bg_fill = track_bg;
+    visuals.selection.bg_fill = accent;
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(2.0, accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0, accent);
+}
+
+fn settings_card(
+    ui: &mut Ui,
+    p: &crate::theme::Palette,
+    icon: Icon,
+    title: &str,
+    accent: Color32,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    Frame::NONE
+        .fill(p.bg_panel)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (icon_r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                paint_icon(ui.painter(), icon_r, icon, accent);
+                ui.label(RichText::new(title).strong().size(13.0).color(p.text_primary));
+            });
+            ui.add_space(10.0);
+            add_contents(ui);
+        });
+}

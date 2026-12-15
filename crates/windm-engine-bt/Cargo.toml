@@ -1,0 +1,11 @@
+[package]
+name = "windm-engine-bt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+windm-core.workspace = true
+tokio.workspace = true
+librqbit.workspace = true
+thiserror.workspace = true

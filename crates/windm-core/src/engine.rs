@@ -88,7 +88,7 @@ impl Task {
         let base_proto = match proto {
             Protocol::Http => "HTTP (等待连接协商)",
             Protocol::Ftp => "FTP (suppaftp)",
-            Protocol::Bt | Protocol::Magnet => "BitTorrent (阶段 3 接入 librqbit)",
+            Protocol::Bt | Protocol::Magnet => "BitTorrent v1/v2 (librqbit · uTP + DHT)",
         };
         let negotiated_proto = if use_auth {
             format!("{base_proto} · 已授权")

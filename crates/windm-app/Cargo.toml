@@ -14,6 +14,7 @@ windm-platform.workspace = true
 windm-storage.workspace = true
 windm-engine-http.workspace = true
 windm-engine-ftp.workspace = true
+windm-engine-bt.workspace = true
 eframe.workspace = true
 egui.workspace = true
 mimalloc.workspace = true

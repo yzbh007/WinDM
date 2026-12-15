@@ -6,6 +6,7 @@ use tokio::sync::watch;
 use windm_core::{
     AppSettings, BucketState, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
 };
+use windm_engine_bt::{BtManager, BtTaskSnapshot};
 use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task};
 use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
@@ -28,6 +29,11 @@ enum RuntimeEvent {
         task_id: String,
         update: FtpProgressUpdate,
     },
+    BtSnapshot {
+        task_id: String,
+        snapshot: BtTaskSnapshot,
+    },
+    DhtNodes(u32),
     Completed {
         task_id: String,
         total_bytes: u64,
@@ -49,6 +55,8 @@ pub struct EngineRuntime {
     db: Arc<StorageDb>,
     rate_limiter: Arc<RateLimiter>,
     running: HashMap<String, RunningTaskControl>,
+    bt_manager: Arc<tokio::sync::OnceCell<Arc<BtManager>>>,
+    bt_poller_started: Arc<std::sync::atomic::AtomicBool>,
     event_tx: mpsc::Sender<RuntimeEvent>,
     event_rx: mpsc::Receiver<RuntimeEvent>,
     next_id_seq: u64,
@@ -78,6 +86,8 @@ impl EngineRuntime {
             db: Arc::new(db),
             rate_limiter: Arc::new(RateLimiter::new(0)),
             running: HashMap::new(),
+            bt_manager: Arc::new(tokio::sync::OnceCell::new()),
+            bt_poller_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             event_tx,
             event_rx,
             next_id_seq: now_seq,
@@ -146,16 +156,62 @@ impl EngineRuntime {
         if let Some(ctrl) = self.running.remove(task_id) {
             let _ = ctrl.pause_tx.send(true);
         }
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let tid = task_id.to_string();
+        self.rt.spawn(async move {
+            if let Some(bt) = bt_cell.get() {
+                let _ = bt.pause(&tid).await;
+            }
+        });
     }
 
     pub fn cancel_and_cleanup(&mut self, task_id: &str, part_path: String) {
         if let Some(ctrl) = self.running.remove(task_id) {
             let _ = ctrl.cancel_tx.send(true);
         }
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let tid = task_id.to_string();
         self.rt.spawn(async move {
+            if let Some(bt) = bt_cell.get()
+                && bt.has_task(&tid)
+            {
+                let _ = bt.remove(&tid, true).await;
+            }
             // Brief grace wait so worker releases file handle on Windows before unlink
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
             remove_file_if_exists(PathBuf::from(part_path)).await;
+        });
+    }
+
+    pub fn set_bt_seeding(&self, task_id: &str, seed: bool) {
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let tid = task_id.to_string();
+        self.rt.spawn(async move {
+            if let Some(bt) = bt_cell.get() {
+                let _ = bt.set_seeding(&tid, seed).await;
+            }
+        });
+    }
+
+    pub fn update_bt_only_files(&self, task_id: &str, selected_indices: Vec<usize>) {
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let tid = task_id.to_string();
+        self.rt.spawn(async move {
+            if let Some(bt) = bt_cell.get() {
+                let _ = bt.update_only_files(&tid, selected_indices).await;
+            }
+        });
+    }
+
+    pub fn remove_bt_record(&self, task_id: &str, delete_files: bool) {
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let tid = task_id.to_string();
+        self.rt.spawn(async move {
+            if let Some(bt) = bt_cell.get()
+                && bt.has_task(&tid)
+            {
+                let _ = bt.remove(&tid, delete_files).await;
+            }
         });
     }
 
@@ -234,12 +290,10 @@ impl EngineRuntime {
                     active_now += 1;
                 }
                 Protocol::Bt | Protocol::Magnet => {
-                    task.status = TaskStatus::Paused;
-                    task.error_msg = "BT / Magnet 真实下载引擎将在阶段 3 (librqbit) 接入".to_string();
-                    let _ = self.event_tx.send(RuntimeEvent::Toast(format!(
-                        "提示：{} 将在阶段 3 接入 librqbit 后启动",
-                        task.name
-                    )));
+                    task.status = TaskStatus::Active;
+                    task.error_msg.clear();
+                    self.spawn_bt_worker(task, settings);
+                    active_now += 1;
                 }
             }
         }
@@ -403,8 +457,78 @@ impl EngineRuntime {
         });
     }
 
+    fn spawn_bt_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let (pause_tx, _pause_rx) = watch::channel(false);
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        self.running
+            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let poller_started = Arc::clone(&self.bt_poller_started);
+        let tx = self.event_tx.clone();
+        let default_dir = PathBuf::from(&settings.download_dir);
+        let output_dir = Path::new(&task.path)
+            .parent()
+            .map(Path::to_path_buf)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| default_dir.clone());
+        let task_id = task.id.clone();
+        let url = task.url.clone();
+
+        self.rt.spawn(async move {
+            let bt_res = bt_cell
+                .get_or_try_init(|| async {
+                    let mgr = BtManager::new(default_dir).await?;
+                    Ok::<Arc<BtManager>, windm_engine_bt::BtEngineError>(Arc::new(mgr))
+                })
+                .await;
+
+            let bt = match bt_res {
+                Ok(m) => Arc::clone(m),
+                Err(e) => {
+                    let _ = tx.send(RuntimeEvent::Failed {
+                        task_id,
+                        error: e.to_string(),
+                    });
+                    return;
+                }
+            };
+
+            // Start shared 500ms BT snapshot & DHT node poller once
+            if !poller_started.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let bt_poll = Arc::clone(&bt);
+                let tx_poll = tx.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+                    loop {
+                        interval.tick().await;
+                        let _ = tx_poll.send(RuntimeEvent::DhtNodes(bt_poll.dht_node_count()));
+                        for tid in bt_poll.tracked_task_ids() {
+                            if let Some(snapshot) = bt_poll.snapshot_task(&tid) {
+                                let _ = tx_poll.send(RuntimeEvent::BtSnapshot { task_id: tid, snapshot });
+                            }
+                        }
+                    }
+                });
+            }
+
+            if let Err(e) = bt.start_or_resume(&task_id, &url, output_dir, None).await {
+                let _ = tx.send(RuntimeEvent::Failed {
+                    task_id,
+                    error: e.to_string(),
+                });
+            }
+        });
+    }
+
     /// Drain all runtime events and update task state; returns `true` if a DB snapshot save is warranted.
-    pub fn poll_events(&mut self, tasks: &mut [Task], settings: &AppSettings, toasts: &mut ToastQueue) -> bool {
+    pub fn poll_events(
+        &mut self,
+        tasks: &mut [Task],
+        dht_nodes: &mut u32,
+        settings: &AppSettings,
+        toasts: &mut ToastQueue,
+    ) -> bool {
         let mut need_reconcile = false;
         let mut need_save = false;
 
@@ -470,6 +594,76 @@ impl EngineRuntime {
                         if let Some(f) = t.files.first_mut() {
                             f.size_mb = t.total_mb;
                             f.progress = pct;
+                        }
+                    }
+                }
+                RuntimeEvent::DhtNodes(n) => {
+                    *dht_nodes = n;
+                }
+                RuntimeEvent::BtSnapshot { task_id, snapshot } => {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        if let Some(real_name) = snapshot.name
+                            && !real_name.is_empty()
+                        {
+                            t.name = real_name;
+                        }
+                        if let Some(err) = snapshot.error {
+                            self.running.remove(&task_id);
+                            t.status = TaskStatus::Failed;
+                            t.down_speed = 0.0;
+                            t.up_speed = 0.0;
+                            t.error_msg = err;
+                            need_reconcile = true;
+                            need_save = true;
+                            continue;
+                        }
+
+                        t.total_bytes = snapshot.total_bytes;
+                        t.downloaded_bytes = snapshot.downloaded_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = snapshot.down_speed_mbps;
+                        t.up_speed = snapshot.up_speed_mbps;
+                        t.share_ratio = snapshot.share_ratio;
+                        t.peers = snapshot.live_peers;
+                        if t.down_speed > t.peak_speed {
+                            t.peak_speed = t.down_speed;
+                        }
+                        if t.down_speed > 0.0 {
+                            t.avg_speed = if t.avg_speed > 0.0 {
+                                t.avg_speed * 0.85 + t.down_speed * 0.15
+                            } else {
+                                t.down_speed
+                            };
+                        }
+                        if t.status == TaskStatus::Active {
+                            t.speed_history.push(t.down_speed);
+                            if t.speed_history.len() > 30 {
+                                t.speed_history.remove(0);
+                            }
+                        }
+                        if snapshot.total_pieces > 0 {
+                            t.total_pieces = snapshot.total_pieces;
+                            t.piece_size_label = snapshot.piece_size_label;
+                            t.buckets = snapshot.buckets;
+                        }
+                        if !snapshot.files.is_empty() {
+                            t.files = snapshot.files;
+                        }
+                        t.connections = snapshot.connections;
+
+                        if snapshot.finished && t.status != TaskStatus::Completed {
+                            self.running.remove(&task_id);
+                            t.status = TaskStatus::Completed;
+                            t.down_speed = 0.0;
+                            t.seeding = true;
+                            t.file_missing = false;
+                            t.hash_algo = "SHA-1/SHA-256 (BT 校验通过)".to_string();
+                            if settings.sound_notify {
+                                play_completion_chime();
+                            }
+                            toasts.push(format!("BT 下载完成并开始做种：{}", t.name));
+                            need_reconcile = true;
+                            need_save = true;
                         }
                     }
                 }

@@ -78,7 +78,10 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                             InspectorTab::Files => {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 let mut toast_msg: Option<String> = None;
+                                let mut bt_file_update: Option<(String, Vec<usize>)> = None;
                                 if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
+                                    let is_p2p = task.proto.is_p2p();
+                                    let mut any_changed = false;
                                     for file in &mut task.files {
                                         Frame::NONE
                                             .fill(p.bg_card)
@@ -89,6 +92,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                 ui.set_width(ui.available_width());
                                                 ui.horizontal(|ui| {
                                                     if ui.checkbox(&mut file.checked, "").changed() {
+                                                        any_changed = true;
                                                         toast_msg = Some(format!(
                                                             "{} {}",
                                                             if file.checked { "已勾选" } else { "已跳过" },
@@ -135,6 +139,19 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                 });
                                             });
                                     }
+                                    if any_changed && is_p2p {
+                                        let indices: Vec<usize> = task
+                                            .files
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, f)| f.checked)
+                                            .map(|(i, _)| i)
+                                            .collect();
+                                        bt_file_update = Some((task.id.clone(), indices));
+                                    }
+                                }
+                                if let Some((tid, indices)) = bt_file_update {
+                                    app.runtime.update_bt_only_files(&tid, indices);
                                 }
                                 if let Some(msg) = toast_msg {
                                     app.toasts.push(msg);

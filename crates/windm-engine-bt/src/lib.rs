@@ -1,0 +1,323 @@
+pub mod bitmap;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use librqbit::{
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session, SessionOptions,
+};
+use thiserror::Error;
+use windm_core::{BucketState, ConnectionInfo, FileEntry, format_size_bytes};
+
+use crate::bitmap::map_pieces_to_buckets;
+
+#[derive(Debug, Error)]
+pub enum BtEngineError {
+    #[error("初始化 librqbit 会话失败: {0}")]
+    SessionInit(String),
+    #[error("添加种子/磁力任务失败: {0}")]
+    AddTorrent(String),
+    #[error("操作种子任务失败: {0}")]
+    Operation(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct BtTaskSnapshot {
+    pub name: Option<String>,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub down_speed_mbps: f64,
+    pub up_speed_mbps: f64,
+    pub share_ratio: f64,
+    pub finished: bool,
+    pub live_peers: u32,
+    pub total_pieces: u32,
+    pub piece_size_label: String,
+    pub buckets: Vec<BucketState>,
+    pub files: Vec<FileEntry>,
+    pub connections: Vec<ConnectionInfo>,
+    pub error: Option<String>,
+}
+
+pub struct BtManager {
+    session: Arc<Session>,
+    api: Api,
+    handles: RwLock<HashMap<String, Arc<ManagedTorrent>>>,
+}
+
+impl BtManager {
+    pub async fn new(default_output_dir: PathBuf) -> Result<Self, BtEngineError> {
+        let _ = std::fs::create_dir_all(&default_output_dir);
+        let opts = SessionOptions {
+            persistence: None,
+            ..Default::default()
+        };
+        let session = Session::new_with_opts(default_output_dir, opts)
+            .await
+            .map_err(|e| BtEngineError::SessionInit(e.to_string()))?;
+        let api = Api::new(Arc::clone(&session), None);
+
+        Ok(Self {
+            session,
+            api,
+            handles: RwLock::new(HashMap::new()),
+        })
+    }
+
+    /// Real DHT routing table node count for the bottom status bar.
+    pub fn dht_node_count(&self) -> u32 {
+        self.session
+            .get_dht()
+            .map(|dht| dht.with_routing_tables(|v4, v6| (v4.len() + v6.len()) as u32))
+            .unwrap_or(0)
+    }
+
+    pub fn has_task(&self, task_id: &str) -> bool {
+        self.handles
+            .read()
+            .map(|m| m.contains_key(task_id))
+            .unwrap_or(false)
+    }
+
+    pub fn tracked_task_ids(&self) -> Vec<String> {
+        self.handles
+            .read()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Start a new BT/Magnet task or resume an existing paused handle.
+    pub async fn start_or_resume(
+        &self,
+        task_id: &str,
+        source: &str,
+        output_dir: PathBuf,
+        only_files: Option<Vec<usize>>,
+    ) -> Result<(), BtEngineError> {
+        let existing = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
+        if let Some(handle) = existing {
+            self.session
+                .unpause(&handle)
+                .await
+                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+            return Ok(());
+        }
+
+        let _ = std::fs::create_dir_all(&output_dir);
+        let add = if Path::new(source).is_file() {
+            AddTorrent::from_local_filename(source).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
+        } else {
+            AddTorrent::from_url(source)
+        };
+
+        let opts = AddTorrentOptions {
+            output_folder: Some(output_dir.to_string_lossy().into_owned()),
+            overwrite: true,
+            only_files,
+            ..Default::default()
+        };
+
+        let resp = self
+            .session
+            .add_torrent(add, Some(opts))
+            .await
+            .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+
+        let handle = match resp {
+            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+            AddTorrentResponse::ListOnly(_) => {
+                return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
+            }
+        };
+
+        if let Ok(mut map) = self.handles.write() {
+            map.insert(task_id.to_string(), handle);
+        }
+        Ok(())
+    }
+
+    pub async fn pause(&self, task_id: &str) -> Result<(), BtEngineError> {
+        let handle = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
+        if let Some(h) = handle {
+            self.session
+                .pause(&h)
+                .await
+                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_seeding(&self, task_id: &str, seeding: bool) -> Result<(), BtEngineError> {
+        let handle = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
+        if let Some(h) = handle {
+            if seeding {
+                self.session
+                    .unpause(&h)
+                    .await
+                    .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+            } else {
+                self.session
+                    .pause(&h)
+                    .await
+                    .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn remove(&self, task_id: &str, delete_files: bool) -> Result<(), BtEngineError> {
+        let handle = self.handles.write().ok().and_then(|mut m| m.remove(task_id));
+        if let Some(h) = handle {
+            let _ = self.session.delete(h.id().into(), delete_files).await;
+        }
+        Ok(())
+    }
+
+    pub async fn update_only_files(&self, task_id: &str, selected_indices: Vec<usize>) -> Result<(), BtEngineError> {
+        let handle = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
+        if let Some(h) = handle {
+            let set: HashSet<usize> = selected_indices.into_iter().collect();
+            self.session
+                .update_only_files(&h, &set)
+                .await
+                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Take a live telemetry + piece bitmap + peer list snapshot for `task_id`.
+    pub fn snapshot_task(&self, task_id: &str) -> Option<BtTaskSnapshot> {
+        let handle = self.handles.read().ok()?.get(task_id)?.clone();
+        let stats = handle.stats();
+
+        let (down_speed_mbps, up_speed_mbps, live_peers) = match &stats.live {
+            Some(live) => (
+                live.download_speed.mbps,
+                live.upload_speed.mbps,
+                live.snapshot.peer_stats.live,
+            ),
+            None => (0.0, 0.0, 0),
+        };
+
+        let share_ratio = if stats.total_bytes > 0 {
+            stats.uploaded_bytes as f64 / stats.total_bytes as f64
+        } else {
+            0.0
+        };
+
+        // Extract real Piece bitmap & piece size via librqbit Api + metadata
+        let (total_pieces, piece_size_label, buckets) = match self.api.api_dump_haves(handle.id().into()) {
+            Ok((bf, total)) if total > 0 => {
+                let piece_len = if stats.total_bytes > 0 {
+                    stats.total_bytes.div_ceil(u64::from(total))
+                } else {
+                    0
+                };
+                let label = if piece_len > 0 {
+                    format!("{}/Piece", format_size_bytes(piece_len))
+                } else {
+                    format!("{total} Pieces")
+                };
+                let is_downloading = !stats.finished && down_speed_mbps > 0.0;
+                let mapped = map_pieces_to_buckets(total as usize, is_downloading, |idx| {
+                    bf.get(idx).map(|b| *b).unwrap_or(false)
+                });
+                (total, label, mapped)
+            }
+            _ => (0, "获取元数据中...".to_string(), vec![BucketState::Pending; 8]),
+        };
+
+        // Extract real multi-file list & per-file progress
+        let only_files = handle.only_files();
+        let files: Vec<FileEntry> = handle
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, fi)| {
+                        let done_bytes = stats.file_progress.get(i).copied().unwrap_or(0);
+                        let pct = if fi.len > 0 {
+                            ((done_bytes as f64 / fi.len as f64) * 100.0).clamp(0.0, 100.0)
+                        } else {
+                            100.0
+                        };
+                        let checked = only_files.as_ref().is_none_or(|set| set.contains(&i));
+                        FileEntry {
+                            name: fi.relative_filename.to_string_lossy().into_owned(),
+                            size_mb: fi.len as f64 / (1024.0 * 1024.0),
+                            progress: pct,
+                            checked,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Extract real live Peer list via librqbit Api
+        let connections: Vec<ConnectionInfo> = self
+            .api
+            .api_peer_stats(handle.id().into(), Default::default())
+            .map(|snap| {
+                let mut rows: Vec<(u64, ConnectionInfo)> = snap
+                    .peers
+                    .into_iter()
+                    .filter(|(_, ps)| ps.state == "live")
+                    .enumerate()
+                    .map(|(idx, (addr, ps))| {
+                        let proto = ps
+                            .conn_kind
+                            .map(|k| format!("{k:?}").to_ascii_uppercase())
+                            .unwrap_or_else(|| "TCP".to_string());
+                        let client = ps
+                            .client_name
+                            .unwrap_or_else(|| "BitTorrent Peer".to_string());
+                        let xfer = if stats.finished {
+                            format!("↑ {}", format_size_bytes(ps.counters.uploaded_bytes))
+                        } else {
+                            format!("↓ {}", format_size_bytes(ps.counters.fetched_bytes))
+                        };
+                        let state = if stats.finished {
+                            "做种上传中".to_string()
+                        } else {
+                            ps.state.to_string()
+                        };
+                        let sort_key = ps.counters.fetched_bytes + ps.counters.uploaded_bytes;
+                        (
+                            sort_key,
+                            ConnectionInfo {
+                                id: format!("Peer #{}", idx + 1),
+                                addr,
+                                proto,
+                                speed: xfer,
+                                range_or_client: client,
+                                state,
+                            },
+                        )
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.into_iter().take(32).map(|(_, c)| c).collect()
+            })
+            .unwrap_or_default();
+
+        Some(BtTaskSnapshot {
+            name: handle.name(),
+            total_bytes: stats.total_bytes,
+            downloaded_bytes: stats.progress_bytes,
+            uploaded_bytes: stats.uploaded_bytes,
+            down_speed_mbps,
+            up_speed_mbps,
+            share_ratio,
+            finished: stats.finished,
+            live_peers,
+            total_pieces,
+            piece_size_label,
+            buckets,
+            files,
+            connections,
+            error: stats.error,
+        })
+    }
+}

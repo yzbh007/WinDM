@@ -150,10 +150,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 delete_local_file,
                 ..
             } => {
-                if delete_local_file
-                    && let Some(t) = app.tasks.iter().find(|t| t.id == task_id)
-                {
-                    app.runtime.delete_local_files(vec![t.path.clone()]);
+                if let Some(t) = app.tasks.iter().find(|t| t.id == task_id) {
+                    if t.proto.is_p2p() {
+                        app.runtime.remove_bt_record(&task_id, delete_local_file);
+                    } else if delete_local_file {
+                        app.runtime.delete_local_files(vec![t.path.clone()]);
+                    }
                 }
                 app.tasks.retain(|t| t.id != task_id);
                 if app.selected_task_id.as_deref() == Some(task_id.as_str()) {
@@ -171,14 +173,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 count,
                 delete_local_files,
             } => {
-                if delete_local_files {
-                    let paths: Vec<String> = app
-                        .tasks
-                        .iter()
-                        .filter(|t| t.status == TaskStatus::Completed)
-                        .map(|t| t.path.clone())
-                        .collect();
-                    app.runtime.delete_local_files(paths);
+                let mut direct_paths = Vec::new();
+                for t in app.tasks.iter().filter(|t| t.status == TaskStatus::Completed) {
+                    if t.proto.is_p2p() {
+                        app.runtime.remove_bt_record(&t.id, delete_local_files);
+                    } else if delete_local_files {
+                        direct_paths.push(t.path.clone());
+                    }
+                }
+                if !direct_paths.is_empty() {
+                    app.runtime.delete_local_files(direct_paths);
                 }
                 app.tasks.retain(|t| t.status != TaskStatus::Completed);
                 if let Some(sel) = &app.selected_task_id

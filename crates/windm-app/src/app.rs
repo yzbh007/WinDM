@@ -306,7 +306,7 @@ impl WinDmApp {
         self.telemetry.sample_if_due(Duration::from_millis(1500));
 
         self.runtime
-            .poll_events(&mut self.tasks, &self.settings, &mut self.toasts);
+            .poll_events(&mut self.tasks, &mut self.dht_nodes, &self.settings, &mut self.toasts);
 
         // Checkpoint active download segment bitmaps to SQLite WAL every 5s for crash-safe resume
         if self.runtime.active_count() > 0

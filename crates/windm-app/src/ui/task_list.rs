@@ -989,12 +989,18 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
         RowAction::ToggleSeed(id) => {
             if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                 task.seeding = !task.seeding;
-                let msg = if task.seeding {
-                    format!("已标记做种（阶段 3 librqbit 生效）：{}", task.name)
-                } else {
-                    format!("已停止做种：{}", task.name)
-                };
+                if !task.seeding {
+                    task.up_speed = 0.0;
+                }
+                let seeding = task.seeding;
+                let name = task.name.clone();
+                app.runtime.set_bt_seeding(&id, seeding);
                 app.save_tasks();
+                let msg = if seeding {
+                    format!("已开始做种：{name}")
+                } else {
+                    format!("已停止做种：{name}")
+                };
                 app.toasts.push(msg);
             }
         }

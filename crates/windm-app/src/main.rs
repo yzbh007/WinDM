@@ -41,7 +41,7 @@ fn detect_render_backend(cc: &eframe::CreationContext<'_>) -> RenderBackendInfo 
         return RenderBackendInfo {
             is_gpu: true,
             short_label: format!("GPU ({short_api})"),
-            detail_label: format!("GPU 硬件加速 · {short_api} ({})", info.name),
+            detail_label: format!("GPU 硬件加速 · {short_api}"),
         };
     }
 

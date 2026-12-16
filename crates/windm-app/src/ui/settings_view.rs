@@ -57,170 +57,130 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                             // Group 1: General, Language & Download Directory
                             settings_card(ui, &p, Icon::FolderCog, &t!("settings_g1_title"), p.sky, |ui| {
                                 // Language selector (hot-swaps i18n + Windows system fonts)
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui(vec2(180.0, 0.0), |ui| {
-                                        ui.label(
-                                            RichText::new(t!("settings_language").as_ref())
-                                                .size(12.0)
-                                                .color(p.text_secondary),
-                                        );
+                                ui.label(
+                                    RichText::new(t!("settings_language").as_ref())
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                let mut chosen_lang = app.settings.language;
+                                ComboBox::from_id_salt("settings_lang_combo")
+                                    .selected_text(chosen_lang.native_name())
+                                    .width(240.0)
+                                    .show_ui(ui, |ui| {
+                                        for lang in Language::ALL {
+                                            ui.selectable_value(&mut chosen_lang, lang, lang.native_name());
+                                        }
                                     });
-                                    let mut chosen_lang = app.settings.language;
-                                    ComboBox::from_id_salt("settings_lang_combo")
-                                        .selected_text(chosen_lang.native_name())
-                                        .width(180.0)
-                                        .show_ui(ui, |ui| {
-                                            for lang in Language::ALL {
-                                                ui.selectable_value(&mut chosen_lang, lang, lang.native_name());
-                                            }
-                                        });
-                                    if chosen_lang != app.settings.language {
-                                        app.set_language(ctx, chosen_lang);
-                                    }
-                                });
+                                if chosen_lang != app.settings.language {
+                                    app.set_language(ctx, chosen_lang);
+                                }
 
-                                ui.add_space(6.0);
+                                ui.add_space(8.0);
 
                                 // Default download directory
-                                ui.horizontal_top(|ui| {
-                                    ui.allocate_ui(vec2(180.0, 0.0), |ui| {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(t!("settings_download_dir").as_ref())
-                                                .size(12.0)
-                                                .color(p.text_secondary),
-                                        );
-                                    });
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .add(
-                                                    TextEdit::singleline(&mut app.settings.download_dir)
-                                                        .desired_width((ui.available_width() - 96.0).max(180.0))
-                                                        .font(egui::TextStyle::Monospace),
-                                                )
-                                                .changed()
-                                            {
-                                                app.refresh_default_dir_disk();
-                                                app.save_settings();
-                                            }
-                                            if ui.button(t!("modal_browse_dir").as_ref()).clicked()
-                                                && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
-                                            {
-                                                app.settings.download_dir = dir.clone();
-                                                app.refresh_default_dir_disk();
-                                                app.save_settings();
-                                                app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
-                                            }
-                                        });
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}{} ({}:)",
-                                                t!("settings_disk_free_prefix"),
-                                                app.default_dir_disk.formatted_free,
-                                                app.default_dir_disk.drive_label
-                                            ))
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(p.text_muted),
-                                        );
-                                    });
+                                ui.label(
+                                    RichText::new(t!("settings_download_dir").as_ref())
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            TextEdit::singleline(&mut app.settings.download_dir)
+                                                .desired_width((ui.available_width() - 96.0).max(180.0))
+                                                .font(egui::TextStyle::Monospace),
+                                        )
+                                        .changed()
+                                    {
+                                        app.refresh_default_dir_disk();
+                                        app.save_settings();
+                                    }
+                                    if ui.button(t!("modal_browse_dir").as_ref()).clicked()
+                                        && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
+                                    {
+                                        app.settings.download_dir = dir.clone();
+                                        app.refresh_default_dir_disk();
+                                        app.save_settings();
+                                        app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
+                                    }
                                 });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{} ({}:)",
+                                        t!("settings_disk_free_prefix"),
+                                        app.default_dir_disk.formatted_free,
+                                        app.default_dir_disk.drive_label
+                                    ))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(p.text_muted),
+                                );
 
                                 ui.add_space(6.0);
                                 ui.separator();
                                 ui.add_space(4.0);
 
                                 // Auto resume
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(t!("settings_auto_resume").as_ref())
-                                                .strong()
-                                                .size(12.0)
-                                                .color(p.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(t!("settings_auto_resume_desc").as_ref())
-                                                .size(10.5)
-                                                .color(p.text_muted),
-                                        );
+                                if checkbox_row(
+                                    ui,
+                                    &p,
+                                    &mut app.settings.auto_resume,
+                                    t!("settings_auto_resume").as_ref(),
+                                    t!("settings_auto_resume_desc").as_ref(),
+                                    |_| {},
+                                ) {
+                                    app.save_settings();
+                                    app.toasts.push(if app.settings.auto_resume {
+                                        t!("toast_auto_resume_on").into_owned()
+                                    } else {
+                                        t!("toast_auto_resume_off").into_owned()
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.checkbox(&mut app.settings.auto_resume, "").changed() {
-                                            app.save_settings();
-                                            app.toasts.push(if app.settings.auto_resume {
-                                                t!("toast_auto_resume_on").into_owned()
-                                            } else {
-                                                t!("toast_auto_resume_off").into_owned()
-                                            });
-                                        }
-                                    });
-                                });
+                                }
 
                                 ui.add_space(4.0);
                                 ui.separator();
                                 ui.add_space(4.0);
 
                                 // Completion sound + test chime
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(t!("settings_sound_notify").as_ref())
-                                                .strong()
-                                                .size(12.0)
-                                                .color(p.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(t!("settings_sound_notify_desc").as_ref())
-                                                .size(10.5)
-                                                .color(p.text_muted),
-                                        );
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.checkbox(&mut app.settings.sound_notify, "").changed() {
-                                            app.save_settings();
-                                        }
+                                if checkbox_row(
+                                    ui,
+                                    &p,
+                                    &mut app.settings.sound_notify,
+                                    t!("settings_sound_notify").as_ref(),
+                                    t!("settings_sound_notify_desc").as_ref(),
+                                    |ui| {
                                         if ui.button(t!("settings_test_sound").as_ref()).clicked() {
                                             play_completion_chime();
                                             app.toasts.push(t!("toast_sound_played").as_ref());
                                         }
-                                    });
-                                });
+                                    },
+                                ) {
+                                    app.save_settings();
+                                }
 
                                 ui.add_space(4.0);
                                 ui.separator();
                                 ui.add_space(4.0);
 
                                 // Clipboard link monitoring
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(t!("settings_clipboard_monitor").as_ref())
-                                                .strong()
-                                                .size(12.0)
-                                                .color(p.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(t!("settings_clipboard_monitor_desc").as_ref())
-                                            .size(10.5)
-                                            .color(p.text_muted),
-                                        );
+                                if checkbox_row(
+                                    ui,
+                                    &p,
+                                    &mut app.settings.clipboard_monitor,
+                                    t!("settings_clipboard_monitor").as_ref(),
+                                    t!("settings_clipboard_monitor_desc").as_ref(),
+                                    |_| {},
+                                ) {
+                                    if app.settings.clipboard_monitor {
+                                        app.clipboard_watcher.reset_baseline();
+                                    }
+                                    app.save_settings();
+                                    app.toasts.push(if app.settings.clipboard_monitor {
+                                        t!("toast_clipboard_on").into_owned()
+                                    } else {
+                                        t!("toast_clipboard_off").into_owned()
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.checkbox(&mut app.settings.clipboard_monitor, "").changed() {
-                                            if app.settings.clipboard_monitor {
-                                                app.clipboard_watcher.reset_baseline();
-                                            }
-                                            app.save_settings();
-                                            app.toasts.push(if app.settings.clipboard_monitor {
-                                                t!("toast_clipboard_on").into_owned()
-                                            } else {
-                                                t!("toast_clipboard_off").into_owned()
-                                            });
-                                        }
-                                    });
-                                });
+                                }
 
                                 if app.settings.clipboard_monitor {
                                     ui.add_space(4.0);
@@ -271,7 +231,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         ui.add_space(2.0);
                                         if ui
                                             .add(
-                                                TextEdit::singleline(&mut app.settings.clipboard_excluded_sites)
+                                                TextEdit::multiline(&mut app.settings.clipboard_excluded_sites)
+                                                    .desired_rows(3)
                                                     .desired_width(f32::INFINITY)
                                                     .font(egui::TextStyle::Monospace),
                                             )
@@ -359,6 +320,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 &mut app.settings.down_limit_on,
                                                 RichText::new(t!("settings_down_limit").as_ref()).strong().size(12.0),
                                             )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .changed()
                                         {
                                             limit_changed = true;
@@ -394,6 +356,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 &mut app.settings.up_limit_on,
                                                 RichText::new(t!("settings_up_limit").as_ref()).strong().size(12.0),
                                             )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .changed()
                                         {
                                             limit_changed = true;
@@ -638,6 +601,46 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                 });
             });
         });
+}
+
+fn checkbox_row(
+    ui: &mut Ui,
+    p: &crate::theme::Palette,
+    value: &mut bool,
+    title: &str,
+    desc: &str,
+    right_ui: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(value, "")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .changed()
+        {
+            changed = true;
+        }
+        let text_resp = ui
+            .vertical(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(title).strong().size(12.0).color(p.text_primary))
+                        .selectable(false),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(desc).size(10.5).color(p.text_muted))
+                        .selectable(false),
+                );
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if text_resp.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_ui);
+    });
+    changed
 }
 
 fn style_slider(ui: &mut Ui, p: &crate::theme::Palette, accent: Color32) {

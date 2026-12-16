@@ -96,10 +96,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     ui.set_width(ui.available_width());
                     ui.add_enabled_ui(!chk_disabled, |ui| match &mut app.delete_modal {
                         DeleteConfirmState::Single { delete_local_file, .. } => {
-                            ui.checkbox(delete_local_file, chk_label);
+                            ui.checkbox(delete_local_file, chk_label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
                         DeleteConfirmState::ClearCompleted { delete_local_files, .. } => {
-                            ui.checkbox(delete_local_files, chk_label);
+                            ui.checkbox(delete_local_files, chk_label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
                         DeleteConfirmState::Closed => {}
                     });

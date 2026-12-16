@@ -130,7 +130,30 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
                                                 ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut file.checked, "").changed() {
+                                                    let mut file_toggled = ui
+                                                        .checkbox(&mut file.checked, "")
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .changed();
+                                                    let mut rt = RichText::new(&file.name).monospace().size(11.5);
+                                                    if file.checked {
+                                                        rt = rt.color(p.text_primary);
+                                                    } else {
+                                                        rt = rt.strikethrough().color(p.text_muted);
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(rt)
+                                                                .truncate()
+                                                                .selectable(false)
+                                                                .sense(egui::Sense::click()),
+                                                        )
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .clicked()
+                                                    {
+                                                        file.checked = !file.checked;
+                                                        file_toggled = true;
+                                                    }
+                                                    if file_toggled {
                                                         any_changed = true;
                                                         toast_msg = Some(format!(
                                                             "{} {}",
@@ -142,13 +165,6 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                             file.name
                                                         ));
                                                     }
-                                                    let mut rt = RichText::new(&file.name).monospace().size(11.5);
-                                                    if file.checked {
-                                                        rt = rt.color(p.text_primary);
-                                                    } else {
-                                                        rt = rt.strikethrough().color(p.text_muted);
-                                                    }
-                                                    ui.add(egui::Label::new(rt).truncate());
 
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(egui::Align::Center),

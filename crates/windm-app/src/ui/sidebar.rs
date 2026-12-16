@@ -42,6 +42,7 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
     Area::new(Id::unique("sidebar_backdrop"))
         .order(Order::Middle)
         .fixed_pos(content_rect.min)
+        .constrain_to(content_rect)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(content_rect.size(), Sense::click());
             ui.painter()
@@ -52,20 +53,30 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
         });
 
     // Floating drawer panel
-    Area::new(Id::unique("sidebar_overlay_drawer"))
+    let inner_w = SIDEBAR_WIDTH - 20.0;
+    let inner_h = (content_rect.height() - 20.0).max(100.0);
+    let drawer_resp = Area::new(Id::unique("sidebar_overlay_drawer"))
         .order(Order::Foreground)
         .fixed_pos(content_rect.min)
+        .constrain_to(content_rect)
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(p.bg_panel)
-                .stroke(Stroke::new(1.0, p.border))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(SIDEBAR_WIDTH - 20.0);
-                    ui.set_min_height((content_rect.height() - 20.0).max(100.0));
-                    render_sidebar_contents(app, ui, true);
+                    ui.allocate_ui(vec2(inner_w, inner_h), |ui| {
+                        ui.set_min_size(vec2(inner_w, inner_h));
+                        ui.set_max_size(vec2(inner_w, inner_h));
+                        render_sidebar_contents(app, ui, true);
+                    });
                 });
         });
+
+    let r = drawer_resp.response.rect;
+    ctx.layer_painter(drawer_resp.response.layer_id).line_segment(
+        [pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())],
+        Stroke::new(1.0, p.border),
+    );
 }
 
 fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool) {

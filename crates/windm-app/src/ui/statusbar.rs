@@ -81,23 +81,20 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                 );
 
                 if app.settings.down_limit_on {
-                    ui.add_space(8.0);
-                    Frame::NONE
-                        .fill(p.alpha(p.amber, 40))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(6, 1))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {} MB/s",
-                                    t!("status_limit_prefix"),
-                                    app.settings.down_limit_mb
-                                ))
-                                .monospace()
-                                .size(10.5)
-                                .color(p.amber),
-                            );
-                        });
+                    render_limit_badge(
+                        ui,
+                        &p,
+                        &format!("{} ↓ {} MB/s", t!("status_limit_prefix"), app.settings.down_limit_mb),
+                        p.amber,
+                    );
+                }
+                if app.settings.up_limit_on {
+                    render_limit_badge(
+                        ui,
+                        &p,
+                        &format!("{} ↑ {} MB/s", t!("status_limit_prefix"), app.settings.up_limit_mb),
+                        p.violet,
+                    );
                 }
 
                 // Right side global down/up speeds
@@ -126,4 +123,15 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
         [egui::pos2(r.left(), r.top() + 0.5), egui::pos2(r.right(), r.top() + 0.5)],
         Stroke::new(1.0, p.border),
     );
+}
+
+fn render_limit_badge(ui: &mut egui::Ui, p: &crate::theme::Palette, text: &str, color: egui::Color32) {
+    ui.add_space(8.0);
+    Frame::NONE
+        .fill(p.alpha(color, 40))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).monospace().size(10.5).color(color));
+        });
 }

@@ -338,7 +338,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         ui.checkbox(
                                             &mut app.new_task_modal.batch.case_sensitive,
                                             t!("modal_batch_case").as_ref(),
-                                        );
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                                     });
                                 }
                             }
@@ -373,7 +374,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref());
+                    ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.add_space(4.0);
                     ui.add_enabled_ui(app.new_task_modal.use_auth, |ui| {
                         ui.horizontal(|ui| {

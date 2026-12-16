@@ -3,6 +3,8 @@ use std::sync::Arc;
 use windm_core::Language;
 use windm_platform::load_system_fonts_for_language;
 
+pub const LUCIDE_FONT_FAMILY: &str = "lucide";
+
 pub fn detect_initial_language() -> Language {
     sys_locale::get_locale()
         .map(|loc| Language::from_system_locale(&loc))
@@ -51,6 +53,18 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
             .or_default()
             .insert(0, key);
     }
+
+    // Dedicated Lucide icon font family (static zero-copy slice, persists across locale switches)
+    let lucide_key = "windm_lucide_icons".to_string();
+    fonts.font_data.insert(
+        lucide_key.clone(),
+        Arc::new(FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES)),
+    );
+    fonts
+        .families
+        .entry(FontFamily::Name(LUCIDE_FONT_FAMILY.into()))
+        .or_default()
+        .push(lucide_key);
 
     ctx.set_fonts(fonts);
 }

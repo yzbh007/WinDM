@@ -17,6 +17,7 @@ windm-engine-ftp.workspace = true
 windm-engine-bt.workspace = true
 eframe.workspace = true
 egui.workspace = true
+lucide-icons.workspace = true
 mimalloc.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true

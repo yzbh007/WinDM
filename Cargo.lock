@@ -3144,6 +3144,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lucide-icons"
+version = "1.92.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "637a7e1b693cd1dad661d4f2f515b74472892308618956cdf190581c4ca75e1a"
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6282,6 +6288,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "lucide-icons",
  "mimalloc",
  "rust-i18n",
  "serde",

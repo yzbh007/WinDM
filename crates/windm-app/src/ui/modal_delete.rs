@@ -60,7 +60,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 ),
                 DeleteConfirmState::ClearCompleted { count, .. } => (
                     t!("delete_title_clear").into_owned(),
-                    format!("当前共有 {count} 条已完成记录，确认全部清空吗？"),
+                    format!("{} ({count})", t!("delete_clear_subtitle")),
                     t!("delete_chk_clear").into_owned(),
                     false,
                 ),
@@ -163,9 +163,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
                 app.save_tasks();
                 let msg = if delete_local_file {
-                    format!("已删除记录与本地文件：{task_name}")
+                    format!("{}: {task_name}", t!("toast_deleted_with_file"))
                 } else {
-                    format!("已移除记录：{task_name}")
+                    format!("{}: {task_name}", t!("toast_removed_record"))
                 };
                 app.toasts.push(msg);
             }
@@ -192,9 +192,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
                 app.save_tasks();
                 let msg = if delete_local_files {
-                    format!("已清空 {count} 条记录并删除本地文件")
+                    format!("{} ({count})", t!("toast_cleared_with_files"))
                 } else {
-                    format!("已清空 {count} 条已完成记录")
+                    format!("{} ({count})", t!("toast_cleared_records"))
                 };
                 app.toasts.push(msg);
             }

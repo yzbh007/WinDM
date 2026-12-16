@@ -22,7 +22,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                 if is_narrow
                     && icon_button(
                         ui,
-                        Icon::Menu,
+                        Icon::PanelLeft,
                         vec2(28.0, 28.0),
                         p.text_secondary,
                         p.text_primary,

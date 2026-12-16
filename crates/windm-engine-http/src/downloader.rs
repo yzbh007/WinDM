@@ -16,15 +16,15 @@ use crate::transport::{ProxyConfig, basic_auth_header, send_hyper_request, try_h
 
 #[derive(Debug, Error)]
 pub enum HttpEngineError {
-    #[error("HTTP 请求失败: {0}")]
+    #[error("HTTP request failed: {0}")]
     Transport(String),
-    #[error("服务端返回错误状态码: {0}")]
+    #[error("Server returned HTTP status {0}")]
     HttpStatus(u16),
-    #[error("磁盘 I/O 错误: {0}")]
+    #[error("Disk I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("任务已暂停")]
+    #[error("Task paused")]
     Paused,
-    #[error("任务已取消")]
+    #[error("Task cancelled")]
     Cancelled,
 }
 
@@ -61,7 +61,6 @@ pub struct HttpProgressUpdate {
 #[derive(Debug, Clone)]
 pub struct HttpDownloadOutcome {
     pub total_bytes: u64,
-    pub sha256_hex: String,
     pub negotiated_proto: String,
 }
 
@@ -721,11 +720,11 @@ where
         return Err(err);
     }
 
-    // Extract Arc<CoalescedFileWriter> cleanly and finalize (.part -> final + SHA-256)
+    // Extract Arc<CoalescedFileWriter> cleanly and finalize (.part -> final)
     let owned_writer = Arc::try_unwrap(writer).map_err(|_| {
         HttpEngineError::Io(std::io::Error::other("writer still referenced"))
     })?;
-    let sha256_hex = owned_writer.finalize(&req.final_path).await?;
+    owned_writer.finalize(&req.final_path).await?;
     let final_total = if total_bytes > 0 {
         total_bytes
     } else {
@@ -734,7 +733,6 @@ where
 
     Ok(HttpDownloadOutcome {
         total_bytes: final_total,
-        sha256_hex,
         negotiated_proto,
     })
 }
@@ -848,7 +846,6 @@ mod tests {
 
         server.abort();
         assert_eq!(outcome.total_bytes, payload_arc.len() as u64);
-        assert_eq!(outcome.sha256_hex.len(), 64);
         let written = std::fs::read(&final_path).unwrap();
         assert_eq!(written, *payload_arc);
         let _ = std::fs::remove_file(&final_path);

@@ -141,22 +141,21 @@ impl CoalescedFileWriter {
         .map_err(io::Error::other)?
     }
 
-    /// Flush, sync, close, rename `.part` to final destination, and compute SHA-256 asynchronously.
-    pub async fn finalize(self, final_path: impl AsRef<Path>) -> io::Result<String> {
+    /// Flush, close, and rename `.part` to final destination.
+    pub async fn finalize(self, final_path: impl AsRef<Path>) -> io::Result<()> {
         self.flush().await?;
         let part_path = self.part_path;
         let final_path = final_path.as_ref().to_path_buf();
         let file = self.file;
 
         tokio::task::spawn_blocking(move || {
-            file.sync_data()?;
             drop(file);
 
             if final_path.exists() {
                 let _ = std::fs::remove_file(&final_path);
             }
             std::fs::rename(&part_path, &final_path)?;
-            compute_sha256_file_sync(&final_path)
+            Ok(())
         })
         .await
         .map_err(io::Error::other)?
@@ -271,10 +270,11 @@ mod tests {
         let writer = CoalescedFileWriter::open(&part, Some(10), PreallocMode::Sparse, 16).unwrap();
         writer.write_at(5, Bytes::from_static(b"World")).await.unwrap();
         writer.write_at(0, Bytes::from_static(b"Hello")).await.unwrap();
-        let hash = writer.finalize(&final_p).await.unwrap();
+        writer.finalize(&final_p).await.unwrap();
 
         let content = std::fs::read(&final_p).unwrap();
         assert_eq!(content, b"HelloWorld");
+        let hash = compute_sha256_file(final_p.clone()).await.unwrap();
         assert_eq!(
             hash,
             "872e4e50ce9990d8b041330c47c9ddd11bec6b503ae9386a99da8584e9bb12c4"

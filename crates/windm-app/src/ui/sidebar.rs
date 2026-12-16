@@ -40,7 +40,7 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
 
     // Semi-transparent backdrop
     Area::new(Id::unique("sidebar_backdrop"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(content_rect.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(content_rect.size(), Sense::click());

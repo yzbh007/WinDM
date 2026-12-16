@@ -78,8 +78,8 @@ pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String>
     let start = Instant::now();
     let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr))
         .await
-        .map_err(|_| format!("连接超时 ({addr})"))?
-        .map_err(|e| format!("连接失败 ({addr}): {e}"))?;
+        .map_err(|_| format!("Connection timed out ({addr})"))?
+        .map_err(|e| format!("Connection failed ({addr}): {e}"))?;
 
     if proxy.mode == ProxyMode::Socks5 {
         let mut s = stream;
@@ -90,13 +90,13 @@ pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String>
         };
         s.write_all(greeting)
             .await
-            .map_err(|e| format!("SOCKS5 握手失败: {e}"))?;
+            .map_err(|e| format!("SOCKS5 handshake failed: {e}"))?;
         let mut resp = [0u8; 2];
         s.read_exact(&mut resp)
             .await
-            .map_err(|e| format!("SOCKS5 响应失败: {e}"))?;
+            .map_err(|e| format!("SOCKS5 response failed: {e}"))?;
         if resp[0] != 0x05 {
-            return Err("目标端口不是有效的 SOCKS5 代理".to_string());
+            return Err("Target port is not a valid SOCKS5 proxy".to_string());
         }
     }
 
@@ -108,8 +108,8 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
         let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
             .await
-            .map_err(|_| "SOCKS5 代理连接超时".to_string())?
-            .map_err(|e| format!("SOCKS5 代理连接失败: {e}"))?;
+            .map_err(|_| "SOCKS5 proxy connection timed out".to_string())?
+            .map_err(|e| format!("SOCKS5 proxy connection failed: {e}"))?;
         socks5_handshake(&mut s, host, port, &proxy.user, &proxy.pass).await?;
         let peer = s
             .peer_addr()
@@ -122,8 +122,8 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
         let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
             .await
-            .map_err(|_| "HTTP 代理连接超时".to_string())?
-            .map_err(|e| format!("HTTP 代理连接失败: {e}"))?;
+            .map_err(|_| "HTTP proxy connection timed out".to_string())?
+            .map_err(|e| format!("HTTP proxy connection failed: {e}"))?;
         http_connect_tunnel(&mut s, host, port, &proxy.user, &proxy.pass).await?;
         let peer = s
             .peer_addr()
@@ -135,8 +135,8 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
     let target = format!("{host}:{port}");
     let s = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&target))
         .await
-        .map_err(|_| format!("连接超时 ({target})"))?
-        .map_err(|e| format!("TCP 连接失败 ({target}): {e}"))?;
+        .map_err(|_| format!("Connection timed out ({target})"))?
+        .map_err(|e| format!("TCP connection failed ({target}): {e}"))?;
     let _ = s.set_nodelay(true);
     let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or(target);
     Ok((s, peer))
@@ -158,7 +158,7 @@ async fn http_connect_tunnel(
     stream
         .write_all(req.as_bytes())
         .await
-        .map_err(|e| format!("HTTP CONNECT 发送失败: {e}"))?;
+        .map_err(|e| format!("HTTP CONNECT send failed: {e}"))?;
 
     let mut buf = Vec::with_capacity(512);
     let mut tmp = [0u8; 256];
@@ -166,9 +166,9 @@ async fn http_connect_tunnel(
         let n = stream
             .read(&mut tmp)
             .await
-            .map_err(|e| format!("HTTP CONNECT 读取失败: {e}"))?;
+            .map_err(|e| format!("HTTP CONNECT read failed: {e}"))?;
         if n == 0 {
-            return Err("HTTP 代理提前关闭连接".to_string());
+            return Err("HTTP proxy closed connection prematurely".to_string());
         }
         buf.extend_from_slice(&tmp[..n]);
         if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
@@ -178,7 +178,7 @@ async fn http_connect_tunnel(
     let header_str = String::from_utf8_lossy(&buf);
     if !header_str.starts_with("HTTP/1.1 200") && !header_str.starts_with("HTTP/1.0 200") {
         let first_line = header_str.lines().next().unwrap_or("Unknown error");
-        return Err(format!("HTTP 代理拒绝隧道: {first_line}"));
+        return Err(format!("HTTP proxy rejected tunnel: {first_line}"));
     }
     Ok(())
 }
@@ -196,7 +196,7 @@ async fn socks5_handshake(
     let mut resp = [0u8; 2];
     stream.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
     if resp[0] != 0x05 {
-        return Err("无效的 SOCKS5 版本响应".to_string());
+        return Err("Invalid SOCKS5 version response".to_string());
     }
     if resp[1] == 0x02 {
         let mut auth = Vec::with_capacity(3 + user.len() + pass.len());
@@ -209,10 +209,10 @@ async fn socks5_handshake(
         let mut aresp = [0u8; 2];
         stream.read_exact(&mut aresp).await.map_err(|e| e.to_string())?;
         if aresp[1] != 0x00 {
-            return Err("SOCKS5 代理鉴权失败".to_string());
+            return Err("SOCKS5 proxy authentication failed".to_string());
         }
     } else if resp[1] != 0x00 {
-        return Err("SOCKS5 代理不支持的认证方式".to_string());
+        return Err("Unsupported SOCKS5 authentication method".to_string());
     }
 
     let mut req = Vec::with_capacity(7 + host.len());
@@ -224,7 +224,7 @@ async fn socks5_handshake(
     let mut head = [0u8; 4];
     stream.read_exact(&mut head).await.map_err(|e| e.to_string())?;
     if head[1] != 0x00 {
-        return Err(format!("SOCKS5 连接目标失败 (code {})", head[1]));
+        return Err(format!("SOCKS5 target connection failed (code {})", head[1]));
     }
     match head[3] {
         0x01 => {
@@ -263,11 +263,11 @@ pub async fn send_hyper_request(
     let mut current_url = initial_url.to_string();
 
     for _hop in 0..10 {
-        let parsed = Url::parse(&current_url).map_err(|e| format!("无效 URL: {e}"))?;
+        let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
         let is_https = parsed.scheme() == "https";
         let host = parsed
             .host_str()
-            .ok_or_else(|| "URL 缺少主机名".to_string())?
+            .ok_or_else(|| "URL missing host".to_string())?
             .to_string();
         let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
 
@@ -277,7 +277,7 @@ pub async fn send_hyper_request(
         };
         let uri: Uri = path_and_query
             .parse()
-            .map_err(|e| format!("无效请求路径: {e}"))?;
+            .map_err(|e| format!("Invalid request path: {e}"))?;
 
         let host_header = if parsed.port().is_some() {
             format!("{host}:{port}")
@@ -298,18 +298,18 @@ pub async fn send_hyper_request(
 
         let req = req_builder
             .body(Empty::<Bytes>::new())
-            .map_err(|e| format!("构造请求失败: {e}"))?;
+            .map_err(|e| format!("Failed to build request: {e}"))?;
 
         let (tcp, peer_addr) = connect_tcp(&host, port, proxy).await?;
 
         let (resp, proto_label) = if is_https {
             let connector = TlsConnector::from(default_h2_tls_config());
             let server_name = ServerName::try_from(host.clone())
-                .map_err(|_| format!("无效 TLS 主机名: {host}"))?;
+                .map_err(|_| format!("Invalid TLS host: {host}"))?;
             let tls_stream = tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
                 .await
-                .map_err(|_| "TLS 握手超时".to_string())?
-                .map_err(|e| format!("TLS 握手失败: {e}"))?;
+                .map_err(|_| "TLS handshake timed out".to_string())?
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
 
             let negotiated_h2 = tls_stream
                 .get_ref()
@@ -321,41 +321,41 @@ pub async fn send_hyper_request(
                 let io = TokioIo::new(tls_stream);
                 let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
                     .await
-                    .map_err(|e| format!("HTTP/2 握手失败: {e}"))?;
+                    .map_err(|e| format!("HTTP/2 handshake failed: {e}"))?;
                 tokio::spawn(async move {
                     let _ = conn.await;
                 });
                 let resp = sender
                     .send_request(req)
                     .await
-                    .map_err(|e| format!("HTTP/2 请求失败: {e}"))?;
+                    .map_err(|e| format!("HTTP/2 request failed: {e}"))?;
                 (resp, "HTTP/2")
             } else {
                 let io = TokioIo::new(tls_stream);
                 let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
                     .await
-                    .map_err(|e| format!("HTTP/1.1 握手失败: {e}"))?;
+                    .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
                 tokio::spawn(async move {
                     let _ = conn.await;
                 });
                 let resp = sender
                     .send_request(req)
                     .await
-                    .map_err(|e| format!("HTTP/1.1 请求失败: {e}"))?;
+                    .map_err(|e| format!("HTTP/1.1 request failed: {e}"))?;
                 (resp, "HTTP/1.1")
             }
         } else {
             let io = TokioIo::new(tcp);
             let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
                 .await
-                .map_err(|e| format!("HTTP/1.1 握手失败: {e}"))?;
+                .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
             tokio::spawn(async move {
                 let _ = conn.await;
             });
             let resp = sender
                 .send_request(req)
                 .await
-                .map_err(|e| format!("HTTP/1.1 请求失败: {e}"))?;
+                .map_err(|e| format!("HTTP/1.1 request failed: {e}"))?;
             (resp, "HTTP/1.1")
         };
 
@@ -384,7 +384,7 @@ pub async fn send_hyper_request(
         });
     }
 
-    Err("重定向次数超过上限 (10)".to_string())
+    Err("Too many redirects (>10)".to_string())
 }
 
 /// Attempt an HTTP/3 range request over QUIC (`quinn` + `h3`), returning `Ok(Some(stream))` on success.

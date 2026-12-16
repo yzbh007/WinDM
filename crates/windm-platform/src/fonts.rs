@@ -1,13 +1,25 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 use windm_core::Language;
 
 #[derive(Debug, Clone)]
-pub struct LoadedFonts {
-    pub proportional_name: Option<String>,
-    pub proportional_bytes: Option<Vec<u8>>,
-    pub monospace_name: Option<String>,
-    pub monospace_bytes: Option<Vec<u8>>,
+pub struct FontEntry {
+    pub name: String,
+    pub bytes: Arc<Vec<u8>>,
+    pub ttc_index: u32,
 }
+
+#[derive(Debug, Clone)]
+pub struct LoadedFonts {
+    /// Ordered proportional fonts: primary language font first, followed by
+    /// cross-language CJK/Latin fallbacks so mixed-script UI (e.g. language
+    /// dropdown, filenames, paths) never renders tofu boxes.
+    pub proportional_chain: Vec<FontEntry>,
+    pub monospace: Option<FontEntry>,
+}
+
+static FONT_CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
 
 /// Dynamically discover Windows font directories via environment variables and Known Folder API
 /// (no hardcoded `C:\Windows\Fonts`).
@@ -73,49 +85,160 @@ impl PathAsciiEq for PathBuf {
     }
 }
 
-fn find_first_font(dirs: &[PathBuf], candidates: &[&str]) -> Option<(String, Vec<u8>)> {
-    for filename in candidates {
-        for dir in dirs {
-            let path = dir.join(filename);
-            if path.is_file()
-                && let Ok(bytes) = std::fs::read(&path)
-                && !bytes.is_empty()
-            {
-                return Some(((*filename).to_string(), bytes));
+/// Inspect TrueType Collection (`ttcf`) header to safely pick a requested subfont index
+/// (e.g. index 1 for `Yu Gothic UI` / `Microsoft YaHei UI` / `Microsoft JhengHei UI`
+/// which have balanced UI vertical metrics instead of tall document line-heights).
+fn clamp_ttc_index(bytes: &[u8], preferred_index: u32) -> u32 {
+    if preferred_index == 0 || bytes.len() < 12 || &bytes[0..4] != b"ttcf" {
+        return 0;
+    }
+    let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if preferred_index < num_fonts {
+        preferred_index
+    } else {
+        0
+    }
+}
+
+fn load_cached_font(dirs: &[PathBuf], filename: &str, preferred_ttc_index: u32) -> Option<FontEntry> {
+    let cache = FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = filename.to_ascii_lowercase();
+
+    if let Ok(guard) = cache.lock()
+        && let Some(bytes) = guard.get(&key)
+    {
+        let ttc_index = clamp_ttc_index(bytes, preferred_ttc_index);
+        return Some(FontEntry {
+            name: format!("{filename}#{ttc_index}"),
+            bytes: Arc::clone(bytes),
+            ttc_index,
+        });
+    }
+
+    for dir in dirs {
+        let path = dir.join(filename);
+        if path.is_file()
+            && let Ok(raw) = std::fs::read(&path)
+            && !raw.is_empty()
+        {
+            let arc = Arc::new(raw);
+            let ttc_index = clamp_ttc_index(&arc, preferred_ttc_index);
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key, Arc::clone(&arc));
             }
+            return Some(FontEntry {
+                name: format!("{filename}#{ttc_index}"),
+                bytes: arc,
+                ttc_index,
+            });
+        }
+    }
+
+    None
+}
+
+fn find_first_font(dirs: &[PathBuf], candidates: &[(&str, u32)]) -> Option<FontEntry> {
+    for &(filename, idx) in candidates {
+        if let Some(entry) = load_cached_font(dirs, filename, idx) {
+            return Some(entry);
         }
     }
     None
 }
 
-/// Load only the active locale's proportional system font + monospace numeric font
-/// so memory stays minimal (~20–50 MB target).
+fn push_unique_font(chain: &mut Vec<FontEntry>, entry: Option<FontEntry>) {
+    if let Some(e) = entry
+        && !chain.iter().any(|existing| existing.name.eq_ignore_ascii_case(&e.name))
+    {
+        chain.push(e);
+    }
+}
+
+/// Load the active locale's primary system font plus ordered cross-language fallbacks
+/// (Latin, Simplified Chinese, Traditional Chinese, Japanese UI, Korean) and a
+/// monospace font for metrics/paths.
 pub fn load_system_fonts_for_language(language: Language) -> LoadedFonts {
     let dirs = discover_font_dirs();
 
-    let prop_candidates: &[&str] = match language {
-        Language::ZhCn => &["msyh.ttc", "msyh.ttf", "simsun.ttc", "segoeui.ttf"],
-        Language::ZhTw => &["msjh.ttc", "msjh.ttf", "mingliu.ttc", "msyh.ttc", "segoeui.ttf"],
-        Language::Ja => &["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "segoeui.ttf"],
-        Language::Ko => &["malgun.ttf", "gulim.ttc", "segoeui.ttf"],
-        Language::En => &["segoeui.ttf", "arial.ttf", "msyh.ttc"],
+    let zh_cn = || {
+        find_first_font(
+            &dirs,
+            &[("msyh.ttc", 1), ("msyh.ttc", 0), ("msyh.ttf", 0), ("simsun.ttc", 0)],
+        )
     };
+    let zh_tw = || {
+        find_first_font(
+            &dirs,
+            &[("msjh.ttc", 1), ("msjh.ttc", 0), ("msjh.ttf", 0), ("mingliu.ttc", 0)],
+        )
+    };
+    let ja = || {
+        find_first_font(
+            &dirs,
+            &[
+                ("YuGothM.ttc", 1),
+                ("YuGothR.ttc", 1),
+                ("meiryo.ttc", 2),
+                ("meiryo.ttc", 0),
+                ("msgothic.ttc", 0),
+            ],
+        )
+    };
+    let ko = || find_first_font(&dirs, &[("malgun.ttf", 0), ("gulim.ttc", 0)]);
+    let latin = || find_first_font(&dirs, &[("segoeui.ttf", 0), ("arial.ttf", 0)]);
 
-    let mono_candidates: &[&str] = &[
-        "CascadiaMono.ttf",
-        "CascadiaCode.ttf",
-        "consola.ttf",
-        "lucon.ttf",
-    ];
+    let mut proportional_chain = Vec::new();
+    match language {
+        Language::ZhCn => {
+            push_unique_font(&mut proportional_chain, zh_cn());
+            push_unique_font(&mut proportional_chain, latin());
+            push_unique_font(&mut proportional_chain, zh_tw());
+            push_unique_font(&mut proportional_chain, ja());
+            push_unique_font(&mut proportional_chain, ko());
+        }
+        Language::ZhTw => {
+            push_unique_font(&mut proportional_chain, zh_tw());
+            push_unique_font(&mut proportional_chain, latin());
+            push_unique_font(&mut proportional_chain, zh_cn());
+            push_unique_font(&mut proportional_chain, ja());
+            push_unique_font(&mut proportional_chain, ko());
+        }
+        Language::Ja => {
+            push_unique_font(&mut proportional_chain, ja());
+            push_unique_font(&mut proportional_chain, latin());
+            push_unique_font(&mut proportional_chain, zh_cn());
+            push_unique_font(&mut proportional_chain, zh_tw());
+            push_unique_font(&mut proportional_chain, ko());
+        }
+        Language::Ko => {
+            push_unique_font(&mut proportional_chain, ko());
+            push_unique_font(&mut proportional_chain, latin());
+            push_unique_font(&mut proportional_chain, zh_cn());
+            push_unique_font(&mut proportional_chain, zh_tw());
+            push_unique_font(&mut proportional_chain, ja());
+        }
+        Language::En => {
+            push_unique_font(&mut proportional_chain, latin());
+            push_unique_font(&mut proportional_chain, zh_cn());
+            push_unique_font(&mut proportional_chain, zh_tw());
+            push_unique_font(&mut proportional_chain, ja());
+            push_unique_font(&mut proportional_chain, ko());
+        }
+    }
 
-    let proportional = find_first_font(&dirs, prop_candidates);
-    let monospace = find_first_font(&dirs, mono_candidates);
+    let monospace = find_first_font(
+        &dirs,
+        &[
+            ("CascadiaMono.ttf", 0),
+            ("CascadiaCode.ttf", 0),
+            ("consola.ttf", 0),
+            ("lucon.ttf", 0),
+        ],
+    );
 
     LoadedFonts {
-        proportional_name: proportional.as_ref().map(|(n, _)| n.clone()),
-        proportional_bytes: proportional.map(|(_, b)| b),
-        monospace_name: monospace.as_ref().map(|(n, _)| n.clone()),
-        monospace_bytes: monospace.map(|(_, b)| b),
+        proportional_chain,
+        monospace,
     }
 }
 
@@ -129,7 +252,16 @@ mod tests {
         assert!(!dirs.is_empty(), "should discover at least one font directory from OS/env");
 
         let loaded = load_system_fonts_for_language(Language::ZhCn);
-        assert!(loaded.proportional_bytes.is_some(), "should load zh-CN proportional font");
-        assert!(loaded.monospace_bytes.is_some(), "should load monospace font");
+        assert!(
+            !loaded.proportional_chain.is_empty(),
+            "should load zh-CN proportional font chain"
+        );
+        assert!(loaded.monospace.is_some(), "should load monospace font");
+
+        let ja_loaded = load_system_fonts_for_language(Language::Ja);
+        assert!(
+            !ja_loaded.proportional_chain.is_empty(),
+            "should load ja proportional font chain"
+        );
     }
 }

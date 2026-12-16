@@ -9,6 +9,7 @@ use windm_core::{
 use windm_platform::open_in_explorer;
 
 use crate::app::{DeleteConfirmState, WinDmApp};
+use crate::i18n::localize_error_message;
 use crate::icons::{Icon, icon_button, paint_icon};
 use crate::ui::inspector;
 
@@ -26,6 +27,11 @@ enum RowAction {
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     let p = app.palette();
     ui.spacing_mut().item_spacing.y = 0.0;
+
+    let has_visible_tasks = !app.filtered_task_indices().is_empty();
+    if !has_visible_tasks && app.inspector_open {
+        app.inspector_open = false;
+    }
 
     // 1. Subheader bar (single crisp 1px bottom border, no 4-sided box stroke)
     let sub_bg = if p.is_dark {
@@ -48,7 +54,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let insp_active = app.inspector_open;
+                        let insp_active = app.inspector_open && has_visible_tasks;
                         if icon_text_btn(
                             ui,
                             Icon::PanelBottom,
@@ -60,7 +66,8 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                 Color32::TRANSPARENT
                             },
                             p.bg_elevated,
-                        ) {
+                        ) && has_visible_tasks
+                        {
                             app.inspector_open = !app.inspector_open;
                         }
 
@@ -237,9 +244,9 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         app.reconcile_queue();
         app.save_tasks();
         app.toasts.push(if n > 0 {
-            format!("已重试 {n} 个失败任务")
+            format!("{} ({n})", t!("toast_retried_count"))
         } else {
-            "当前没有失败的任务".to_string()
+            t!("toast_no_failed").into_owned()
         });
     }
 
@@ -261,9 +268,9 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         app.reconcile_queue();
         app.save_tasks();
         app.toasts.push(if n > 0 {
-            format!("已继续 {n} 个暂停任务")
+            format!("{} ({n})", t!("toast_resumed_count"))
         } else {
-            "当前没有已暂停的任务".to_string()
+            t!("toast_no_paused").into_owned()
         });
     }
 
@@ -293,9 +300,9 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         }
         app.save_tasks();
         app.toasts.push(if n > 0 {
-            format!("已暂停 {n} 个任务")
+            format!("{} ({n})", t!("toast_paused_count"))
         } else {
-            "当前没有进行中或排队任务".to_string()
+            t!("toast_no_active").into_owned()
         });
     }
 }
@@ -317,7 +324,7 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
             .filter(|t| t.status == TaskStatus::Completed)
             .count();
         if count == 0 {
-            app.toasts.push("当前没有可清空的已完成记录");
+            app.toasts.push(t!("toast_no_completed").as_ref());
         } else {
             app.delete_modal = DeleteConfirmState::ClearCompleted {
                 count,
@@ -336,7 +343,7 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
     ) {
         let missing = app.refresh_completed_files();
         app.toasts
-            .push(format!("已刷新本地文件状态（检测到 {missing} 个外部已删除文件）"));
+            .push(format!("{} ({missing})", t!("toast_refreshed_files")));
     }
 }
 
@@ -398,6 +405,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     let mut drop_target: Option<(String, bool)> = None;
     let mut dragged_label: Option<String> = None;
 
+    ui.spacing_mut().item_spacing.y = 6.0;
+
     for idx in indices {
         let task = &app.tasks[idx];
         let task_id = task.id.clone();
@@ -425,23 +434,28 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         let frame_resp = Frame::NONE
             .fill(if is_dragged { p.alpha(p.sky_btn, 28) } else { card_fill })
             .stroke(card_stroke)
-            .corner_radius(CornerRadius::same(11))
-            .inner_margin(Margin::symmetric(11, 7))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let grip_w = if can_drag { 24.0 } else { 0.0 };
+                const TOP_ROW_H: f32 = 24.0;
+                let row_w = ui.available_width();
+                ui.set_width(row_w);
+                ui.set_max_width(row_w);
+                let item_gap = ui.spacing().item_spacing.x;
+                let grip_alloc_w = 18.0;
+                let grip_total_w = if can_drag { grip_alloc_w + item_gap } else { 0.0 };
                 let actions_width = match task.status {
-                    TaskStatus::Queued => 92.0,
-                    TaskStatus::Completed if task.proto.is_p2p() && !is_missing => 92.0,
-                    _ => 62.0,
+                    TaskStatus::Queued => 90.0,
+                    TaskStatus::Completed if task.proto.is_p2p() && !is_missing => 90.0,
+                    _ => 58.0,
                 };
-                let body_width = (ui.available_width() - grip_w - actions_width - 12.0).max(200.0);
+                let body_width = (row_w - grip_total_w - actions_width - item_gap).max(80.0);
 
-                ui.horizontal(|ui| {
-                    // Left Drag Handle (full-row height, dedicated Sense::drag so never stolen)
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                    // Left Drag Handle (aligned on the top row with badge, title, and action buttons)
                     if can_drag {
                         let (grip_rect, grip_resp) =
-                            ui.allocate_exact_size(vec2(18.0, 44.0), Sense::drag());
+                            ui.allocate_exact_size(vec2(grip_alloc_w, TOP_ROW_H), Sense::drag());
                         let grip_color = if grip_resp.hovered() || is_dragged {
                             p.sky
                         } else {
@@ -466,43 +480,50 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                         vec2(body_width, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
-                            // Row 1: Proto badge + Filename + Missing badge
-                            ui.horizontal(|ui| {
-                                proto_badge(ui, &p, task.proto);
-                                let mut name_rt = RichText::new(&task.name).size(13.0).strong();
-                                if is_missing {
-                                    name_rt = name_rt.strikethrough().color(p.text_muted);
-                                } else {
-                                    name_rt = name_rt.color(p.text_primary);
-                                }
-                                ui.add(egui::Label::new(name_rt).truncate());
+                            ui.set_max_width(body_width);
+                            // Row 1: Proto badge + Filename + Missing badge (fixed height to align with grip & actions)
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.allocate_ui_with_layout(
+                                vec2(body_width, TOP_ROW_H),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    proto_badge(ui, &p, task.proto);
+                                    let mut name_rt = RichText::new(&task.name).size(13.0).strong();
+                                    if is_missing {
+                                        name_rt = name_rt.strikethrough().color(p.text_muted);
+                                    } else {
+                                        name_rt = name_rt.color(p.text_primary);
+                                    }
+                                    ui.add(egui::Label::new(name_rt).truncate());
 
-                                if is_missing {
-                                    Frame::NONE
-                                        .fill(p.alpha(p.rose, 36))
-                                        .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
-                                        .corner_radius(CornerRadius::same(4))
-                                        .inner_margin(Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(t!("task_file_missing").as_ref())
-                                                    .size(10.0)
-                                                    .color(p.rose),
-                                            );
-                                        });
-                                }
-                            });
+                                    if is_missing {
+                                        Frame::NONE
+                                            .fill(p.alpha(p.rose, 36))
+                                            .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(t!("task_file_missing").as_ref())
+                                                        .size(10.0)
+                                                        .color(p.rose),
+                                                );
+                                            });
+                                    }
+                                },
+                            );
 
                             // Row 2: Progress bar (for non-completed tasks)
                             let pct = task.progress_pct();
                             if task.status != TaskStatus::Completed {
-                                ui.add_space(2.0);
-                                let bar_h = 5.5;
+                                ui.add_space(4.0);
+                                let bar_h = 5.0;
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), bar_h),
                                     Sense::hover(),
                                 );
-                                ui.painter().rect_filled(bar_rect, 3.0, p.bg_elevated);
+                                ui.painter().rect_filled(bar_rect, 2.5, p.bg_elevated);
                                 let fill_w = (bar_rect.width() * (pct as f32 / 100.0)).max(0.0);
                                 if fill_w > 0.0 {
                                     let bar_color = match task.status {
@@ -522,12 +543,12 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         bar_rect.min,
                                         vec2(fill_w, bar_h),
                                     );
-                                    ui.painter().rect_filled(filled, 3.0, bar_color);
+                                    ui.painter().rect_filled(filled, 2.5, bar_color);
                                 }
                             }
 
                             // Row 3: Size/Pct/Conn on left + Status/Speed/ETA on right
-                            ui.add_space(2.0);
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 if task.status == TaskStatus::Completed {
                                     ui.label(
@@ -621,13 +642,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                             );
                                         }
                                         TaskStatus::Failed => {
-                                            let msg = if task.error_msg.is_empty() {
-                                                t!("task_status_failed_default").into_owned()
-                                            } else {
-                                                task.error_msg.clone()
-                                            };
                                             ui.label(
-                                                RichText::new(msg)
+                                                RichText::new(t!("task_status_failed_default").as_ref())
                                                     .monospace()
                                                     .strong()
                                                     .size(11.0)
@@ -671,16 +687,30 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     }
                                 });
                             });
+
+                            if task.status == TaskStatus::Failed && !task.error_msg.is_empty() {
+                                ui.add_space(4.0);
+                                let localized_err = localize_error_message(&task.error_msg);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(localized_err)
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(p.rose),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         },
                     );
                     body_rect = body_resp.response.rect;
 
-                    // Right-side per-status action buttons (bounded compact height)
+                    // Right-side per-status action buttons (aligned on the top row)
                     ui.allocate_ui_with_layout(
-                        vec2(actions_width, 28.0),
+                        vec2(actions_width, TOP_ROW_H),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                        let btn_sz = vec2(26.0, 26.0);
+                        let btn_sz = vec2(24.0, 24.0);
                         match task.status {
                             TaskStatus::Active => {
                                 if icon_button(
@@ -903,8 +933,6 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             ui.painter().circle_filled(p1, 3.5, p.sky_btn_hover);
             drop_target = Some((task_id.clone(), is_top));
         }
-
-        ui.add_space(6.0);
     }
 
     // Floating drag ghost pill following cursor
@@ -929,7 +957,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             && let Some(moved_name) = reorder_task(&mut app.tasks, &drag_id, &target_id, insert_before)
         {
             app.save_tasks();
-            app.toasts.push(format!("已调整任务顺序：{moved_name}"));
+            app.toasts.push(format!("{}: {moved_name}", t!("toast_reordered")));
         }
     }
 
@@ -947,7 +975,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
         }
         RowAction::Prioritize(id) => {
             if let Some(name) = app.runtime.prioritize_task(&mut app.tasks, &id, &app.settings) {
-                app.toasts.push(format!("已插队优先下载：{name}"));
+                app.toasts.push(format!("{}: {name}", t!("toast_prioritized")));
             }
         }
         RowAction::Pause(id) => {
@@ -959,7 +987,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                 let name = task.name.clone();
                 app.reconcile_queue();
                 app.save_tasks();
-                app.toasts.push(format!("已暂停：{name}"));
+                app.toasts.push(format!("{}: {name}", t!("toast_paused_one")));
             }
         }
         RowAction::Resume(id) => {
@@ -969,7 +997,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                 let name = task.name.clone();
                 app.reconcile_queue();
                 app.save_tasks();
-                app.toasts.push(format!("已重新加入队列：{name}"));
+                app.toasts.push(format!("{}: {name}", t!("toast_resumed_one")));
             }
         }
         RowAction::RemoveIncomplete(id) => {
@@ -983,7 +1011,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                 app.reconcile_queue();
                 app.save_tasks();
                 app.toasts
-                    .push(format!("已移除任务并在后台清理临时文件：{}", removed.name));
+                    .push(format!("{}: {}", t!("toast_removed_one"), removed.name));
             }
         }
         RowAction::ToggleSeed(id) => {
@@ -997,9 +1025,9 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                 app.runtime.set_bt_seeding(&id, seeding);
                 app.save_tasks();
                 let msg = if seeding {
-                    format!("已开始做种：{name}")
+                    format!("{}: {name}", t!("toast_seed_started"))
                 } else {
-                    format!("已停止做种：{name}")
+                    format!("{}: {name}", t!("toast_seed_stopped"))
                 };
                 app.toasts.push(msg);
             }
@@ -1008,9 +1036,9 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
             if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                 let opened = open_in_explorer(&task.path, task.file_missing);
                 let msg = if task.file_missing {
-                    format!("打开所在目录：{opened}")
+                    format!("{}: {opened}", t!("toast_opened_dir"))
                 } else {
-                    format!("定位文件：{opened}")
+                    format!("{}: {opened}", t!("toast_located_file"))
                 };
                 app.toasts.push(msg);
             }

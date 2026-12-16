@@ -14,11 +14,11 @@ use crate::bitmap::map_pieces_to_buckets;
 
 #[derive(Debug, Error)]
 pub enum BtEngineError {
-    #[error("初始化 librqbit 会话失败: {0}")]
+    #[error("Failed to initialize librqbit session: {0}")]
     SessionInit(String),
-    #[error("添加种子/磁力任务失败: {0}")]
+    #[error("Failed to add torrent/magnet task: {0}")]
     AddTorrent(String),
-    #[error("操作种子任务失败: {0}")]
+    #[error("Torrent operation failed: {0}")]
     Operation(String),
 }
 

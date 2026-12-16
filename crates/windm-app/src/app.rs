@@ -4,9 +4,11 @@ use std::time::{Duration, Instant};
 use rust_i18n::t;
 use windm_core::{
     AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView, Protocol,
-    Task, TaskStatus, ThemeMode, ToastQueue,
+    Task, TaskStatus, ThemeMode, ToastQueue, match_clipboard_download_url,
 };
-use windm_platform::{DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path};
+use windm_platform::{
+    ClipboardWatcher, DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path,
+};
 
 use crate::i18n::{apply_language_and_fonts, detect_initial_language};
 use crate::runtime::EngineRuntime;
@@ -31,7 +33,9 @@ pub struct NewTaskModalState {
     pub open: bool,
     pub tab: NewTaskModalTab,
     pub urls_text: String,
+    pub url_placeholder: Option<String>,
     pub batch: BatchSpec,
+    pub batch_placeholder: Option<String>,
     pub use_auth: bool,
     pub auth_user: String,
     pub auth_pass: String,
@@ -45,7 +49,9 @@ impl NewTaskModalState {
             open: false,
             tab: NewTaskModalTab::Single,
             urls_text: String::new(),
+            url_placeholder: None,
             batch: BatchSpec::default(),
+            batch_placeholder: None,
             use_auth: false,
             auth_user: String::new(),
             auth_pass: String::new(),
@@ -96,6 +102,7 @@ pub struct WinDmApp {
     pub new_task_modal: NewTaskModalState,
     pub delete_modal: DeleteConfirmState,
     pub toasts: ToastQueue,
+    pub clipboard_watcher: ClipboardWatcher,
 
     pending_theme_toggle: bool,
     last_db_checkpoint: Instant,
@@ -110,6 +117,7 @@ impl WinDmApp {
         let (settings, mut tasks) = runtime.load_initial_state(default_dir, initial_lang);
 
         apply_language_and_fonts(&cc.egui_ctx, settings.language);
+        cc.egui_ctx.set_zoom_factor(1.38);
         let palette = apply_theme(&cc.egui_ctx, settings.theme);
         cc.egui_ctx
             .send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
@@ -142,6 +150,7 @@ impl WinDmApp {
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
             toasts: ToastQueue::default(),
+            clipboard_watcher: ClipboardWatcher::new(Duration::from_millis(450)),
             pending_theme_toggle: false,
             last_db_checkpoint: Instant::now(),
             palette,
@@ -236,6 +245,14 @@ impl WinDmApp {
         self.new_task_modal.open = true;
     }
 
+    pub fn open_new_task_modal_with_url(&mut self, url: String) {
+        self.new_task_modal.tab = NewTaskModalTab::Single;
+        self.new_task_modal.urls_text = url;
+        self.new_task_modal.save_dir = self.settings.download_dir.clone();
+        self.new_task_modal.refresh_disk_info();
+        self.new_task_modal.open = true;
+    }
+
     pub fn filtered_task_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
         self.tasks
@@ -290,14 +307,13 @@ impl WinDmApp {
     }
 
     pub fn selected_task(&self) -> Option<&Task> {
+        let indices = self.filtered_task_indices();
         if let Some(id) = &self.selected_task_id
-            && let Some(t) = self.tasks.iter().find(|t| &t.id == id)
+            && let Some(&idx) = indices.iter().find(|&&i| self.tasks[i].id == *id)
         {
-            return Some(t);
+            return self.tasks.get(idx);
         }
-        self.filtered_task_indices()
-            .first()
-            .and_then(|&idx| self.tasks.get(idx))
+        indices.first().and_then(|&idx| self.tasks.get(idx))
     }
 
     fn tick_background_state(&mut self) {
@@ -307,6 +323,18 @@ impl WinDmApp {
 
         self.runtime
             .poll_events(&mut self.tasks, &mut self.dht_nodes, &self.settings, &mut self.toasts);
+
+        if self.settings.clipboard_monitor
+            && let Some(clip_text) = self.clipboard_watcher.poll_changed_text()
+            && let Some(url) = match_clipboard_download_url(
+                &clip_text,
+                &self.settings.clipboard_file_types,
+                &self.settings.clipboard_excluded_sites,
+            )
+        {
+            self.open_new_task_modal_with_url(url);
+            self.toasts.push(rust_i18n::t!("toast_clipboard_captured").as_ref());
+        }
 
         // Checkpoint active download segment bitmaps to SQLite WAL every 5s for crash-safe resume
         if self.runtime.active_count() > 0
@@ -330,6 +358,8 @@ impl WinDmApp {
 
         if has_active_animation {
             ctx.request_repaint_after(Duration::from_millis(66));
+        } else if self.settings.clipboard_monitor {
+            ctx.request_repaint_after(Duration::from_millis(450));
         } else {
             ctx.request_repaint_after(Duration::from_millis(1000));
         }

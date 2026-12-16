@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use rust_i18n::t;
-use windm_core::{BucketState, InspectorTab, Task, format_size_mb, format_speed_mbps};
+use windm_core::{BucketState, InspectorTab, Protocol, Task, TaskStatus, format_size_mb, format_speed_mbps};
 
 use crate::app::WinDmApp;
 
@@ -38,6 +38,21 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                     app.inspector_tab = tab;
                                 }
                             }
+
+                            if let Some(task) = app.selected_task() {
+                                let task_name = task.name.clone();
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(task_name)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(p.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            }
                         },
                     );
                 });
@@ -50,32 +65,56 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                 Stroke::new(1.0, p.border),
             );
 
-            // Inspector Body (exact symmetric 12px padding = p-3 across all 3 tabs)
+            // Inspector Body (Overview adapts to exact bounds without scrollbars; Files/Peers scroll)
             Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                ScrollArea::vertical()
-                    .id_salt("inspector_body_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let Some(id) = selected_id else {
-                            ui.add_space(32.0);
-                            ui.vertical_centered(|ui| {
+                let body_h = ui.available_height().max(120.0);
+
+                if app.inspector_tab == InspectorTab::Overview {
+                    let Some(id) = selected_id else {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), body_h),
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                            |ui| {
                                 ui.label(
                                     RichText::new(t!("inspector_empty").as_ref())
-                                        .size(12.0)
+                                        .size(13.0)
                                         .color(p.text_muted),
                                 );
-                            });
-                            return;
-                        };
+                            },
+                        );
+                        return;
+                    };
 
-                        match app.inspector_tab {
-                            InspectorTab::Overview => {
-                                if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
-                                    render_overview(app, ui, task);
-                                }
-                            }
-                            InspectorTab::Files => {
+                    let mut want_compute_sha256 = false;
+                    if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
+                        want_compute_sha256 = render_overview(app, ui, task, body_h);
+                    }
+                    if want_compute_sha256
+                        && let Some(task) = app.tasks.iter_mut().find(|t| t.id == id)
+                    {
+                        app.runtime.compute_task_sha256(task);
+                    }
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("inspector_body_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let Some(id) = selected_id else {
+                                ui.add_space(32.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(t!("inspector_empty").as_ref())
+                                            .size(13.0)
+                                            .color(p.text_muted),
+                                    );
+                                });
+                                return;
+                            };
+
+                            match app.inspector_tab {
+                                InspectorTab::Overview => {}
+                                InspectorTab::Files => {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 let mut toast_msg: Option<String> = None;
                                 let mut bt_file_update: Option<(String, Vec<usize>)> = None;
@@ -95,7 +134,11 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                         any_changed = true;
                                                         toast_msg = Some(format!(
                                                             "{} {}",
-                                                            if file.checked { "已勾选" } else { "已跳过" },
+                                                            if file.checked {
+                                                                t!("inspector_file_checked")
+                                                            } else {
+                                                                t!("inspector_file_skipped")
+                                                            },
                                                             file.name
                                                         ));
                                                     }
@@ -163,7 +206,8 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                 }
                             }
                         }
-                    });
+                        });
+                }
             });
         });
     let or = outer_resp.response.rect;
@@ -201,19 +245,29 @@ fn inspector_tab_btn(ui: &mut Ui, p: &crate::theme::Palette, label: &str, active
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
+fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bool {
+    let mut clicked_compute_sha256 = false;
     let p = app.palette();
-    let total_w = ui.available_width();
+    let total_w = ui.available_width().max(120.0);
     let gap = 12.0;
-    let left_w = ((total_w - gap) * 0.583).max(260.0);
-    let right_w = (total_w - gap - left_w).max(180.0);
-    let card_h = ui.available_height().clamp(146.0, 180.0);
+    let stacked = total_w < 620.0;
+    let (left_w, right_w) = if stacked {
+        (total_w, total_w)
+    } else {
+        let lw = ((total_w - gap) * 0.583).max(160.0);
+        let rw = (total_w - gap - lw).max(120.0);
+        (lw, rw)
+    };
+    let card_h = if stacked {
+        ((avail_h - gap) * 0.5).max(80.0)
+    } else {
+        avail_h.max(120.0)
+    };
 
-    ui.spacing_mut().item_spacing.x = gap;
-    ui.horizontal_top(|ui| {
-        // Left card: Chunk / Piece Map + Metadata
+    let render_left_card = |ui: &mut Ui, w: f32| -> bool {
+        let mut sha_clicked = false;
         ui.allocate_ui_with_layout(
-            vec2(left_w, card_h),
+            vec2(w, card_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 Frame::NONE
@@ -222,21 +276,30 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width((left_w - 24.0).max(200.0));
-                        ui.set_min_height(card_h - 24.0);
+                        let inner_w = (w - 24.0).max(80.0);
+                        let inner_h = (card_h - 24.0).max(56.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.set_min_height(inner_h);
+                        ui.set_max_height(inner_h);
                         ui.vertical(|ui| {
                             let slots = task.buckets.len().max(1);
                             let is_mapped = task.total_pieces as usize > slots;
-                            let per_slot = ((task.total_pieces as f64) / (slots as f64)).round().max(1.0) as u32;
                             let map_label = if is_mapped {
                                 format!(
-                                    "真实分片 {} 块 ({}) · 按比例采样为 {} 格（每格 ≈ {} 块）",
-                                    task.total_pieces, task.piece_size_label, slots, per_slot
+                                    "{} {} ({}) · {} {}",
+                                    t!("inspector_pieces_prefix"),
+                                    task.total_pieces,
+                                    task.piece_size_label,
+                                    slots,
+                                    t!("inspector_pieces_sampled")
                                 )
                             } else {
                                 format!(
-                                    "真实分片 {} 块 ({}) · 1:1 实时映射",
-                                    task.total_pieces, task.piece_size_label
+                                    "{} {} ({}) · 1:1",
+                                    t!("inspector_pieces_prefix"),
+                                    task.total_pieces,
+                                    task.piece_size_label
                                 )
                             };
 
@@ -244,17 +307,27 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                             let done_col = if is_bt { p.violet } else { p.sky_btn_hover };
 
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(map_label).size(11.0).strong().color(p.text_primary));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     legend_dot(ui, p.bg_hover, &t!("inspector_legend_pending"), p.text_muted);
                                     legend_dot(ui, p.cyan, &t!("inspector_legend_writing"), p.text_muted);
                                     legend_dot(ui, done_col, &t!("inspector_legend_done"), p.text_muted);
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(map_label)
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
                                 });
                             });
 
                             ui.add_space(6.0);
 
-                            // Chunk Grid (8 / 16 / 24 columns)
+                            // Chunk Grid (8 / 16 / 24 columns) - adaptive height so never overflows or scrolls
                             let cols = if slots <= 8 {
                                 8
                             } else if slots <= 32 {
@@ -264,7 +337,11 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                             };
                             let rows = slots.div_ceil(cols);
                             let cell_gap = 3.0;
-                            let cell_h = 10.0;
+                            let reserved_for_header_and_meta = if stacked { 56.0 } else { 76.0 };
+                            let avail_grid_h = (inner_h - reserved_for_header_and_meta).max(16.0);
+                            let cell_h = ((avail_grid_h - (rows.saturating_sub(1)) as f32 * cell_gap)
+                                / rows as f32)
+                                .clamp(3.0, 12.0);
                             let grid_h = rows as f32 * cell_h + (rows.saturating_sub(1)) as f32 * cell_gap;
                             let (grid_rect, _) =
                                 ui.allocate_exact_size(vec2(ui.available_width(), grid_h), Sense::hover());
@@ -289,7 +366,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                                 ui.painter().rect_filled(rect, 2.0, fill);
                             }
 
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
                             ui.separator();
                             ui.add_space(4.0);
 
@@ -301,12 +378,37 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                                         .color(p.text_secondary),
                                 );
                                 ui.add_space(8.0);
-                                ui.label(
+                                let hash_resp = ui.label(
                                     RichText::new(format!("{}: {}", t!("inspector_hash"), task.hash_algo))
                                         .monospace()
                                         .size(10.5)
                                         .color(p.text_secondary),
                                 );
+                                if let Some(hex) = &task.sha256_hex {
+                                    hash_resp.on_hover_text(format!("SHA-256: {hex}"));
+                                } else if task.status == TaskStatus::Completed
+                                    && !task.file_missing
+                                    && !task.hash_algo.contains("...")
+                                    && !task.hash_algo.contains("计算中")
+                                    && task.proto != Protocol::Bt
+                                    && task.proto != Protocol::Magnet
+                                {
+                                    let btn = egui::Button::new(
+                                        RichText::new(t!("inspector_calc_sha256").as_ref())
+                                            .size(11.0)
+                                            .color(p.sky),
+                                    )
+                                    .fill(p.alpha(p.sky_btn, 28))
+                                    .stroke(Stroke::new(1.0, p.alpha(p.sky, 80)))
+                                    .corner_radius(CornerRadius::same(4));
+                                    if ui
+                                        .add(btn)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        sha_clicked = true;
+                                    }
+                                }
                             });
                             ui.add(
                                 egui::Label::new(
@@ -321,10 +423,12 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                     });
             },
         );
+        sha_clicked
+    };
 
-        // Right card: Real-time Throughput Sparkline
+    let render_right_card = |ui: &mut Ui, w: f32| {
         ui.allocate_ui_with_layout(
-            vec2(right_w, card_h),
+            vec2(w, card_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 Frame::NONE
@@ -333,8 +437,12 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width((right_w - 24.0).max(160.0));
-                        ui.set_min_height(card_h - 24.0);
+                        let inner_w = (w - 24.0).max(80.0);
+                        let inner_h = (card_h - 24.0).max(56.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.set_min_height(inner_h);
+                        ui.set_max_height(inner_h);
                         ui.vertical(|ui| {
                             let stroke_col = if task.proto.is_p2p() {
                                 p.violet
@@ -359,7 +467,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                             });
 
                             ui.add_space(6.0);
-                            let plot_h = (card_h - 56.0).max(88.0);
+                            let plot_h = (inner_h - 28.0).max(28.0);
                             let (plot_rect, _) =
                                 ui.allocate_exact_size(vec2(ui.available_width(), plot_h), Sense::hover());
                             paint_sparkline(
@@ -373,7 +481,20 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task) {
                     });
             },
         );
-    });
+    };
+
+    if stacked {
+        ui.spacing_mut().item_spacing.y = gap;
+        clicked_compute_sha256 = render_left_card(ui, left_w);
+        render_right_card(ui, right_w);
+    } else {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.horizontal_top(|ui| {
+            clicked_compute_sha256 = render_left_card(ui, left_w);
+            render_right_card(ui, right_w);
+        });
+    }
+    clicked_compute_sha256
 }
 
 fn legend_dot(ui: &mut Ui, color: Color32, label: &str, text_color: Color32) {

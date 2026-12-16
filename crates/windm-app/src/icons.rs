@@ -18,6 +18,7 @@ pub enum Icon {
     Refresh,
     Eraser,
     PanelBottom,
+    PanelLeft,
     GripVertical,
     ArrowUpToLine,
     X,
@@ -202,6 +203,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.rect_stroke(r, 2.5, stroke, egui::StrokeKind::Middle);
             let y = r.bottom() - r.height() * 0.32;
             painter.line_segment([pos2(r.left(), y), pos2(r.right(), y)], stroke);
+        }
+        Icon::PanelLeft => {
+            // Lucide panel-left: rounded frame with left vertical split
+            let r = Rect::from_center_size(c, vec2(s * 0.76, s * 0.72));
+            painter.rect_stroke(r, 2.5, stroke, egui::StrokeKind::Middle);
+            let x = r.left() + r.width() * 0.34;
+            painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], stroke);
         }
         Icon::GripVertical => {
             let dot_r = (s * 0.075).max(1.1);

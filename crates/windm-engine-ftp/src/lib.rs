@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream};
@@ -14,15 +14,15 @@ use windm_storage::CoalescedFileWriter;
 
 #[derive(Debug, Error)]
 pub enum FtpEngineError {
-    #[error("无效 FTP URL: {0}")]
+    #[error("Invalid FTP URL: {0}")]
     InvalidUrl(String),
-    #[error("FTP 协议错误: {0}")]
+    #[error("FTP protocol error: {0}")]
     Ftp(String),
-    #[error("磁盘 I/O 错误: {0}")]
+    #[error("Disk I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("任务已暂停")]
+    #[error("Task paused")]
     Paused,
-    #[error("任务已取消")]
+    #[error("Task cancelled")]
     Cancelled,
 }
 
@@ -53,7 +53,6 @@ pub struct FtpProgressUpdate {
 #[derive(Debug, Clone)]
 pub struct FtpDownloadOutcome {
     pub total_bytes: u64,
-    pub sha256_hex: String,
     pub negotiated_proto: String,
 }
 
@@ -86,25 +85,25 @@ where
     let is_ftps = parsed.scheme().eq_ignore_ascii_case("ftps");
     let host = parsed
         .host_str()
-        .ok_or_else(|| FtpEngineError::InvalidUrl("缺少主机名".into()))?
+        .ok_or_else(|| FtpEngineError::InvalidUrl("Missing host".into()))?
         .to_string();
     let port = parsed.port().unwrap_or(21);
     let remote_path = parsed.path().to_string();
     if remote_path.is_empty() || remote_path == "/" {
-        return Err(FtpEngineError::InvalidUrl("FTP 路径未指定文件".into()));
+        return Err(FtpEngineError::InvalidUrl("FTP path does not specify a file".into()));
     }
 
     let addr = format!("{host}:{port}");
     let mut ftp = AsyncRustlsFtpStream::connect(&addr)
         .await
-        .map_err(|e| FtpEngineError::Ftp(format!("连接失败 ({addr}): {e}")))?;
+        .map_err(|e| FtpEngineError::Ftp(format!("Connection failed ({addr}): {e}")))?;
 
     let negotiated_proto = if is_ftps {
         let connector = AsyncRustlsConnector::from(suppaftp::tokio_rustls::TlsConnector::from(ftp_tls_config()));
         ftp = ftp
             .into_secure(connector, &host)
             .await
-            .map_err(|e| FtpEngineError::Ftp(format!("FTPS TLS 协商失败: {e}")))?;
+            .map_err(|e| FtpEngineError::Ftp(format!("FTPS TLS handshake failed: {e}")))?;
         "FTPS (TLS · suppaftp)".to_string()
     } else {
         "FTP (suppaftp)".to_string()
@@ -120,11 +119,11 @@ where
 
     ftp.login(user, pass)
         .await
-        .map_err(|e| FtpEngineError::Ftp(format!("登录失败: {e}")))?;
+        .map_err(|e| FtpEngineError::Ftp(format!("Login failed: {e}")))?;
 
     ftp.transfer_type(FileType::Binary)
         .await
-        .map_err(|e| FtpEngineError::Ftp(format!("设置二进制模式失败: {e}")))?;
+        .map_err(|e| FtpEngineError::Ftp(format!("Failed to set binary mode: {e}")))?;
 
     let total_bytes = ftp.size(&remote_path).await.unwrap_or(0) as u64;
 
@@ -148,7 +147,7 @@ where
     let mut data_stream = ftp
         .retr_as_stream(&remote_path)
         .await
-        .map_err(|e| FtpEngineError::Ftp(format!("RETR 失败 ({remote_path}): {e}")))?;
+        .map_err(|e| FtpEngineError::Ftp(format!("RETR failed ({remote_path}): {e}")))?;
 
     let mut buf = vec![0u8; 64 * 1024];
     let mut win_bytes = 0u64;
@@ -169,7 +168,7 @@ where
         let n = data_stream
             .read(&mut buf)
             .await
-            .map_err(|e| FtpEngineError::Ftp(format!("数据流读取错误: {e}")))?;
+            .map_err(|e| FtpEngineError::Ftp(format!("Data stream read error: {e}")))?;
         if n == 0 {
             break;
         }
@@ -224,15 +223,23 @@ where
         }
     }
 
-    let _ = data_stream.finish().await;
-    let _ = ftp.quit().await;
-
-    let sha256_hex = writer.finalize(&req.final_path).await?;
     let final_total = if total_bytes > 0 { total_bytes } else { offset };
+    on_progress(FtpProgressUpdate {
+        total_bytes: final_total,
+        downloaded_bytes: offset,
+        down_speed_mbps: 0.0,
+        negotiated_proto: negotiated_proto.clone(),
+        buckets: vec![BucketState::Done; 8],
+        connections: Vec::new(),
+    });
+
+    let _ = tokio::time::timeout(Duration::from_secs(2), data_stream.finish()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), ftp.quit()).await;
+
+    writer.finalize(&req.final_path).await?;
 
     Ok(FtpDownloadOutcome {
         total_bytes: final_total,
-        sha256_hex,
         negotiated_proto,
     })
 }

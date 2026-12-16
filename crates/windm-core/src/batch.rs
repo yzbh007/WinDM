@@ -21,7 +21,7 @@ pub struct BatchSpec {
 impl Default for BatchSpec {
     fn default() -> Self {
         Self {
-            template: "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz".to_string(),
+            template: String::new(),
             mode: BatchMode::Number,
             num_from: 0,
             num_to: 10,
@@ -33,8 +33,27 @@ impl Default for BatchSpec {
     }
 }
 
+/// Normalize malformed single-slash schemes like `ftp:/host/...` or `https:/host/...`
+/// into standard `scheme://host/...` format.
+pub fn normalize_download_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for scheme in ["https", "http", "ftps", "ftp"] {
+        let prefix = format!("{scheme}:/");
+        if lower.starts_with(&prefix) {
+            let rest = &trimmed[prefix.len()..];
+            let rest_no_slashes = rest.trim_start_matches('/');
+            if !rest_no_slashes.is_empty() {
+                return format!("{}://{rest_no_slashes}", &trimmed[..scheme.len()].to_ascii_lowercase());
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn detect_protocol(url: &str) -> Option<Protocol> {
-    let lower = url.trim().to_ascii_lowercase();
+    let normalized = normalize_download_url(url);
+    let lower = normalized.to_ascii_lowercase();
     if lower.starts_with("magnet:") {
         Some(Protocol::Magnet)
     } else if lower.ends_with(".torrent") {
@@ -46,6 +65,94 @@ pub fn detect_protocol(url: &str) -> Option<Protocol> {
     } else {
         None
     }
+}
+
+fn host_matches_pattern(host: &str, pattern: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let pat = pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() || host.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = pat.strip_prefix("*.") {
+        host == suffix || host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == pat
+    }
+}
+
+fn ext_matches_pattern(ext: &str, pattern: &str) -> bool {
+    let ext = ext.trim().to_ascii_lowercase();
+    let pat = pattern.trim().to_ascii_lowercase();
+    if ext.is_empty() || pat.is_empty() {
+        return false;
+    }
+    if let Some(prefix) = pat.strip_suffix('*') {
+        ext.starts_with(prefix)
+    } else {
+        ext == pat
+    }
+}
+
+/// Check whether a clipboard string is a downloadable URL (supporting `ftp:/` repair,
+/// magnet/torrent pass-through, site exclusions, and file-extension whitelist).
+pub fn match_clipboard_download_url(raw: &str, file_types: &str, excluded_sites: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+
+    let normalized = normalize_download_url(trimmed);
+    let lower = normalized.to_ascii_lowercase();
+
+    if lower.starts_with("magnet:?xt=") || lower.starts_with("magnet:") && lower.contains("xt=") {
+        return Some(normalized);
+    }
+
+    let is_web_or_ftp = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("ftps://");
+    if !is_web_or_ftp {
+        return None;
+    }
+
+    // Extract authority (host) and path without query/fragment
+    let after_scheme = normalized.split_once("://")?.1;
+    let (authority, path_and_query) = match after_scheme.find('/') {
+        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
+        None => return None,
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    if host.is_empty() {
+        return None;
+    }
+
+    // Site exclusion check
+    for site in excluded_sites.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        if !site.trim().is_empty() && host_matches_pattern(host, site) {
+            return None;
+        }
+    }
+
+    // Extract filename and extension from path
+    let path_only = path_and_query.split(['?', '#']).next().unwrap_or("");
+    let filename = path_only.rsplit('/').next().unwrap_or("");
+    let (_, ext) = filename.rsplit_once('.')?;
+    if ext.is_empty() {
+        return None;
+    }
+
+    if ext.eq_ignore_ascii_case("torrent") {
+        return Some(normalized);
+    }
+
+    let matched = file_types
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .filter(|p| !p.trim().is_empty())
+        .any(|pat| ext_matches_pattern(ext, pat));
+
+    if matched { Some(normalized) } else { None }
 }
 
 /// Expand an IDM-style `*` wildcard template into a list of concrete URLs.
@@ -140,7 +247,47 @@ mod tests {
     fn protocol_detection() {
         assert_eq!(detect_protocol("https://a.com/x.iso"), Some(Protocol::Http));
         assert_eq!(detect_protocol("ftps://a.com/x.tar"), Some(Protocol::Ftp));
+        assert_eq!(detect_protocol("ftp:/a.com/x.tar"), Some(Protocol::Ftp));
         assert_eq!(detect_protocol("magnet:?xt=urn:btih:abc"), Some(Protocol::Magnet));
         assert_eq!(detect_protocol("https://a.com/x.torrent"), Some(Protocol::Bt));
+    }
+
+    #[test]
+    fn clipboard_url_matching_and_normalization() {
+        let types = crate::settings::default_clipboard_file_types();
+        let excluded = crate::settings::default_clipboard_excluded_sites();
+
+        assert_eq!(
+            match_clipboard_download_url(
+                "ftp:/ftp.ddbj.nig.ac.jp/software/dfast/cog.tar.gz",
+                &types,
+                &excluded,
+            ),
+            Some("ftp://ftp.ddbj.nig.ac.jp/software/dfast/cog.tar.gz".to_string())
+        );
+        assert_eq!(
+            match_clipboard_download_url(
+                "https://example.com/files/archive.001?token=123",
+                &types,
+                &excluded,
+            ),
+            Some("https://example.com/files/archive.001?token=123".to_string())
+        );
+        assert_eq!(
+            match_clipboard_download_url("https://example.com/docs/index.html", &types, &excluded),
+            None
+        );
+        assert_eq!(
+            match_clipboard_download_url("https://download.windowsupdate.com/patch.exe", &types, &excluded),
+            None
+        );
+        assert_eq!(
+            match_clipboard_download_url(
+                "magnet:?xt=urn:btih:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B",
+                &types,
+                &excluded,
+            ),
+            Some("magnet:?xt=urn:btih:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B".to_string())
+        );
     }
 }

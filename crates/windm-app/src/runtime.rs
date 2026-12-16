@@ -13,7 +13,7 @@ use windm_engine_http::{
     test_proxy_connectivity,
 };
 use windm_platform::play_completion_chime;
-use windm_storage::{StorageDb, default_db_path, remove_file_if_exists};
+use windm_storage::{StorageDb, compute_sha256_file, default_db_path, remove_file_if_exists};
 
 struct RunningTaskControl {
     pause_tx: watch::Sender<bool>,
@@ -37,8 +37,14 @@ enum RuntimeEvent {
     Completed {
         task_id: String,
         total_bytes: u64,
-        sha256_hex: String,
         negotiated_proto: String,
+    },
+    Sha256Computed {
+        task_id: String,
+        sha256_hex: String,
+    },
+    Sha256Failed {
+        task_id: String,
     },
     Paused {
         task_id: String,
@@ -224,6 +230,31 @@ impl EngineRuntime {
         });
     }
 
+    pub fn compute_task_sha256(&self, task: &mut Task) {
+        if task.status != TaskStatus::Completed || task.file_missing {
+            return;
+        }
+        if task.hash_algo.contains("...") || task.hash_algo.contains("计算中") {
+            return;
+        }
+        task.hash_algo = format!("SHA-256 ({}...)", rust_i18n::t!("hash_computing"));
+        let task_id = task.id.clone();
+        let path = PathBuf::from(&task.path);
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            match compute_sha256_file(path).await {
+                Ok(sha256_hex) => {
+                    let _ = tx.send(RuntimeEvent::Sha256Computed { task_id, sha256_hex });
+                }
+                Err(e) => {
+                    let msg = crate::i18n::localize_error_message(&e.to_string());
+                    let _ = tx.send(RuntimeEvent::Toast(format!("{}: {msg}", rust_i18n::t!("toast_sha256_failed"))));
+                    let _ = tx.send(RuntimeEvent::Sha256Failed { task_id });
+                }
+            }
+        });
+    }
+
     pub fn test_proxy(&self, settings: &AppSettings) {
         let proxy = ProxyConfig::from_settings(
             settings.proxy_mode,
@@ -236,8 +267,17 @@ impl EngineRuntime {
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
             let msg = match test_proxy_connectivity(&proxy).await {
-                Ok(ms) => format!("{tag} 代理 {}:{} 连通性测试成功 ({ms} ms)", proxy.host, proxy.port),
-                Err(e) => format!("{tag} 代理测试失败：{e}"),
+                Ok(ms) => format!(
+                    "{tag} {} {}:{} ({ms} ms)",
+                    rust_i18n::t!("toast_proxy_ok"),
+                    proxy.host,
+                    proxy.port
+                ),
+                Err(e) => format!(
+                    "{tag} {}: {}",
+                    rust_i18n::t!("toast_proxy_fail"),
+                    crate::i18n::localize_error_message(&e)
+                ),
             };
             let _ = tx.send(RuntimeEvent::Toast(msg));
         });
@@ -382,7 +422,6 @@ impl EngineRuntime {
                     let _ = tx.send(RuntimeEvent::Completed {
                         task_id,
                         total_bytes: outcome.total_bytes,
-                        sha256_hex: outcome.sha256_hex,
                         negotiated_proto: outcome.negotiated_proto,
                     });
                 }
@@ -439,7 +478,6 @@ impl EngineRuntime {
                     let _ = tx.send(RuntimeEvent::Completed {
                         task_id,
                         total_bytes: outcome.total_bytes,
-                        sha256_hex: outcome.sha256_hex,
                         negotiated_proto: outcome.negotiated_proto,
                     });
                 }
@@ -657,11 +695,11 @@ impl EngineRuntime {
                             t.down_speed = 0.0;
                             t.seeding = true;
                             t.file_missing = false;
-                            t.hash_algo = "SHA-1/SHA-256 (BT 校验通过)".to_string();
+                            t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             if settings.sound_notify {
                                 play_completion_chime();
                             }
-                            toasts.push(format!("BT 下载完成并开始做种：{}", t.name));
+                            toasts.push(format!("{}: {}", rust_i18n::t!("toast_bt_completed"), t.name));
                             need_reconcile = true;
                             need_save = true;
                         }
@@ -670,7 +708,6 @@ impl EngineRuntime {
                 RuntimeEvent::Completed {
                     task_id,
                     total_bytes,
-                    sha256_hex,
                     negotiated_proto,
                 } => {
                     self.running.remove(&task_id);
@@ -680,8 +717,8 @@ impl EngineRuntime {
                         t.sync_mb_from_bytes();
                         t.down_speed = 0.0;
                         t.negotiated_proto = negotiated_proto;
-                        t.sha256_hex = Some(sha256_hex.clone());
-                        t.hash_algo = format!("SHA-256 ({}…)", &sha256_hex[..12.min(sha256_hex.len())]);
+                        t.sha256_hex = None;
+                        t.hash_algo = rust_i18n::t!("hash_unverified").into_owned();
                         t.status = TaskStatus::Completed;
                         t.file_missing = false;
                         t.connections.clear();
@@ -693,10 +730,26 @@ impl EngineRuntime {
                         if settings.sound_notify {
                             play_completion_chime();
                         }
-                        toasts.push(format!("下载完成：{}", t.name));
+                        toasts.push(format!("{}: {}", rust_i18n::t!("toast_download_completed"), t.name));
                     }
                     need_reconcile = true;
                     need_save = true;
+                }
+                RuntimeEvent::Sha256Computed {
+                    task_id,
+                    sha256_hex,
+                } => {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.sha256_hex = Some(sha256_hex.clone());
+                        t.hash_algo = format!("SHA-256 ({}…)", &sha256_hex[..12.min(sha256_hex.len())]);
+                    }
+                    need_save = true;
+                }
+                RuntimeEvent::Sha256Failed { task_id } => {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.sha256_hex = None;
+                        t.hash_algo = rust_i18n::t!("hash_unverified").into_owned();
+                    }
                 }
                 RuntimeEvent::Paused { task_id } => {
                     self.running.remove(&task_id);
@@ -717,7 +770,12 @@ impl EngineRuntime {
                         t.down_speed = 0.0;
                         t.connections.clear();
                         t.error_msg = error.clone();
-                        toasts.push(format!("下载失败：{} ({error})", t.name));
+                        let localized_err = crate::i18n::localize_error_message(&error);
+                        toasts.push(format!(
+                            "{}: {} ({localized_err})",
+                            rust_i18n::t!("toast_download_failed"),
+                            t.name
+                        ));
                     }
                     need_reconcile = true;
                     need_save = true;

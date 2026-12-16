@@ -5,6 +5,7 @@ use egui::{
 use rust_i18n::t;
 use windm_core::{
     BatchMode, DownloadingStatusFilter, NavView, Protocol, Task, detect_protocol, expand_batch_urls,
+    normalize_download_url,
 };
 use windm_platform::pick_folder;
 
@@ -153,30 +154,39 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     });
 
                     ui.add_space(4.0);
+                    let default_hint = t!("modal_url_placeholder").into_owned();
+                    let url_hint = app
+                        .new_task_modal
+                        .url_placeholder
+                        .as_deref()
+                        .unwrap_or(&default_hint);
                     ui.add(
                         TextEdit::multiline(&mut app.new_task_modal.urls_text)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY)
                             .font(egui::TextStyle::Monospace)
-                            .hint_text(t!("modal_url_placeholder").as_ref()),
+                            .hint_text(url_hint),
                     );
 
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(t!("modal_samples").as_ref()).size(11.0).color(p.text_muted));
                         if sample_chip(ui, &p, &t!("modal_sample_http"), p.sky) {
-                            app.new_task_modal.urls_text =
+                            app.new_task_modal.url_placeholder = Some(
                                 "https://releases.rust-lang.org/2026/rust-1.100.1-x86_64-pc-windows-msvc.msi"
-                                    .to_string();
+                                    .to_string(),
+                            );
                         }
                         if sample_chip(ui, &p, &t!("modal_sample_magnet"), p.violet) {
-                            app.new_task_modal.urls_text =
+                            app.new_task_modal.url_placeholder = Some(
                                 "magnet:?xt=urn:btih:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B&dn=ArchLinux-2026.12-x86_64.iso"
-                                    .to_string();
+                                    .to_string(),
+                            );
                         }
                         if sample_chip(ui, &p, &t!("modal_sample_ftp"), p.teal) {
-                            app.new_task_modal.urls_text =
-                                "ftp://mirrors.kernel.org/pub/linux/kernel/v6.x/linux-6.14.2.tar.xz".to_string();
+                            app.new_task_modal.url_placeholder = Some(
+                                "ftp://mirrors.kernel.org/pub/linux/kernel/v6.x/linux-6.14.2.tar.xz".to_string(),
+                            );
                         }
                     });
                 }
@@ -188,6 +198,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     );
                     ui.add_space(6.0);
 
+                    let batch_hint = app
+                        .new_task_modal
+                        .batch_placeholder
+                        .clone()
+                        .unwrap_or_else(|| "https://example.com/files/pack_*.zip".to_string());
+
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(t!("modal_batch_addr").as_ref())
@@ -197,20 +213,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         ui.add(
                             TextEdit::singleline(&mut app.new_task_modal.batch.template)
                                 .desired_width(390.0)
-                                .font(egui::TextStyle::Monospace),
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text(batch_hint),
                         );
                         if sample_chip(ui, &p, &t!("modal_batch_num_sample"), p.sky) {
                             app.new_task_modal.batch.mode = BatchMode::Number;
-                            app.new_task_modal.batch.template =
-                                "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz".to_string();
+                            app.new_task_modal.batch_placeholder = Some(
+                                "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz".to_string(),
+                            );
                             app.new_task_modal.batch.num_from = 0;
                             app.new_task_modal.batch.num_to = 10;
                             app.new_task_modal.batch.num_width = 1;
                         }
                         if sample_chip(ui, &p, &t!("modal_batch_alpha_sample"), p.violet) {
                             app.new_task_modal.batch.mode = BatchMode::Alpha;
-                            app.new_task_modal.batch.template =
-                                "https://mirrors.example.com/volumes/pack_*.zip".to_string();
+                            app.new_task_modal.batch_placeholder =
+                                Some("https://mirrors.example.com/volumes/pack_*.zip".to_string());
                             app.new_task_modal.batch.alpha_from = "A".to_string();
                             app.new_task_modal.batch.alpha_to = "E".to_string();
                             app.new_task_modal.batch.case_sensitive = true;
@@ -251,17 +269,31 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.radio_value(
-                                    &mut app.new_task_modal.batch.mode,
-                                    BatchMode::Number,
-                                    t!("modal_batch_type_number").as_ref(),
-                                );
+                                if ui
+                                    .radio_value(
+                                        &mut app.new_task_modal.batch.mode,
+                                        BatchMode::Number,
+                                        t!("modal_batch_type_number").as_ref(),
+                                    )
+                                    .clicked()
+                                {
+                                    app.new_task_modal.batch_placeholder = Some(
+                                        "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz"
+                                            .to_string(),
+                                    );
+                                }
                                 ui.add_space(12.0);
-                                ui.radio_value(
-                                    &mut app.new_task_modal.batch.mode,
-                                    BatchMode::Alpha,
-                                    t!("modal_batch_type_alpha").as_ref(),
-                                );
+                                if ui
+                                    .radio_value(
+                                        &mut app.new_task_modal.batch.mode,
+                                        BatchMode::Alpha,
+                                        t!("modal_batch_type_alpha").as_ref(),
+                                    )
+                                    .clicked()
+                                {
+                                    app.new_task_modal.batch_placeholder =
+                                        Some("https://mirrors.example.com/volumes/pack_*.zip".to_string());
+                                }
                             });
 
                             ui.add_space(4.0);
@@ -309,6 +341,23 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         );
                                     });
                                 }
+                            }
+
+                            if !batch_urls.is_empty() {
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                let first = batch_urls.first().cloned().unwrap_or_default();
+                                let second = batch_urls
+                                    .get(1)
+                                    .cloned()
+                                    .unwrap_or_else(|| t!("modal_preview_only_one").into_owned());
+                                let last = batch_urls.last().cloned().unwrap_or_default();
+
+                                preview_line(ui, &p, &t!("modal_preview_first"), &first);
+                                preview_line(ui, &p, &t!("modal_preview_second"), &second);
+                                ui.label(RichText::new("   ...").monospace().size(10.5).color(p.text_muted));
+                                preview_line(ui, &p, &t!("modal_preview_last"), &last);
                             }
                         });
                 }
@@ -398,32 +447,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
             });
 
-            // IDM-style 3-Line Batch Preview
-            if app.new_task_modal.tab == NewTaskModalTab::Batch {
-                ui.add_space(10.0);
-                let first = batch_urls
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| t!("modal_preview_need_star").into_owned());
-                let second = batch_urls.get(1).cloned().unwrap_or_else(|| {
-                    if batch_urls.is_empty() {
-                        String::new()
-                    } else {
-                        t!("modal_preview_only_one").into_owned()
-                    }
-                });
-                let last = batch_urls.last().cloned().unwrap_or_default();
-
-                preview_line(ui, &p, &t!("modal_preview_first"), &first);
-                preview_line(ui, &p, &t!("modal_preview_second"), &second);
-                ui.label(RichText::new("   ...").monospace().size(10.5).color(p.text_muted));
-                preview_line(ui, &p, &t!("modal_preview_last"), &last);
-            }
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-
             // Footer buttons
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ok_btn = egui::Button::new(
@@ -477,10 +500,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     .lines()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
+                    .map(normalize_download_url)
                     .collect();
                 if urls.is_empty() {
-                    app.toasts.push("请输入或点击填入示例下载链接");
+                    app.toasts.push(t!("toast_enter_url").as_ref());
                     return;
                 }
                 let count = urls.len();
@@ -498,12 +521,15 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     app.tasks.push(task);
                 }
                 app.new_task_modal.urls_text.clear();
-                app.toasts.push(format!("已添加 {count} 个下载任务到队列"));
+                app.toasts.push(format!("{} ({count})", t!("toast_added_tasks")));
             }
             NewTaskModalTab::Batch => {
-                let urls = expand_batch_urls(&app.new_task_modal.batch);
+                let urls: Vec<String> = expand_batch_urls(&app.new_task_modal.batch)
+                    .into_iter()
+                    .map(|u| normalize_download_url(&u))
+                    .collect();
                 if urls.is_empty() {
-                    app.toasts.push("批量规则未匹配到任何有效 URL");
+                    app.toasts.push(t!("toast_batch_no_match").as_ref());
                     return;
                 }
                 let count = urls.len();
@@ -521,7 +547,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     app.tasks.push(task);
                 }
                 app.toasts
-                    .push(format!("已批量添加 {count} 个任务（按 FIFO 队列调度）"));
+                    .push(format!("{} ({count})", t!("toast_batch_added")));
             }
         }
 

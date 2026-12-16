@@ -3,7 +3,10 @@ use egui::{
     Ui, vec2,
 };
 use rust_i18n::t;
-use windm_core::{AppSettings, Language, NavView, PreallocMode, ProxyMode};
+use windm_core::{
+    AppSettings, Language, NavView, PreallocMode, ProxyMode, default_clipboard_excluded_sites,
+    default_clipboard_file_types,
+};
 use windm_platform::{pick_folder, play_completion_chime};
 
 use crate::app::WinDmApp;
@@ -107,7 +110,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 app.settings.download_dir = dir.clone();
                                                 app.refresh_default_dir_disk();
                                                 app.save_settings();
-                                                app.toasts.push(format!("已切换默认目录：{dir}"));
+                                                app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
                                             }
                                         });
                                         ui.label(
@@ -147,9 +150,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         if ui.checkbox(&mut app.settings.auto_resume, "").changed() {
                                             app.save_settings();
                                             app.toasts.push(if app.settings.auto_resume {
-                                                "已开启启动自动续传"
+                                                t!("toast_auto_resume_on").into_owned()
                                             } else {
-                                                "已关闭启动自动续传"
+                                                t!("toast_auto_resume_off").into_owned()
                                             });
                                         }
                                     });
@@ -180,10 +183,104 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         }
                                         if ui.button(t!("settings_test_sound").as_ref()).clicked() {
                                             play_completion_chime();
-                                            app.toasts.push("已播放下载完成提示音");
+                                            app.toasts.push(t!("toast_sound_played").as_ref());
                                         }
                                     });
                                 });
+
+                                ui.add_space(4.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Clipboard link monitoring
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(t!("settings_clipboard_monitor").as_ref())
+                                                .strong()
+                                                .size(12.0)
+                                                .color(p.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(t!("settings_clipboard_monitor_desc").as_ref())
+                                            .size(10.5)
+                                            .color(p.text_muted),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.checkbox(&mut app.settings.clipboard_monitor, "").changed() {
+                                            if app.settings.clipboard_monitor {
+                                                app.clipboard_watcher.reset_baseline();
+                                            }
+                                            app.save_settings();
+                                            app.toasts.push(if app.settings.clipboard_monitor {
+                                                t!("toast_clipboard_on").into_owned()
+                                            } else {
+                                                t!("toast_clipboard_off").into_owned()
+                                            });
+                                        }
+                                    });
+                                });
+
+                                if app.settings.clipboard_monitor {
+                                    ui.add_space(4.0);
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(t!("settings_clipboard_filters").as_ref())
+                                            .size(11.5)
+                                            .color(p.text_secondary),
+                                    )
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(t!("settings_clipboard_file_types").as_ref())
+                                                    .size(11.5)
+                                                    .color(p.text_secondary),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button(t!("settings_restore_default").as_ref()).clicked() {
+                                                    app.settings.clipboard_file_types =
+                                                        default_clipboard_file_types();
+                                                    app.settings.clipboard_excluded_sites =
+                                                        default_clipboard_excluded_sites();
+                                                    app.save_settings();
+                                                    app.toasts.push(t!("toast_clipboard_reset").as_ref());
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(2.0);
+                                        if ui
+                                            .add(
+                                                TextEdit::multiline(&mut app.settings.clipboard_file_types)
+                                                    .desired_rows(3)
+                                                    .desired_width(f32::INFINITY)
+                                                    .font(egui::TextStyle::Monospace),
+                                            )
+                                            .changed()
+                                        {
+                                            app.save_settings();
+                                        }
+
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(t!("settings_clipboard_excluded_sites").as_ref())
+                                                .size(11.5)
+                                                .color(p.text_secondary),
+                                        );
+                                        ui.add_space(2.0);
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut app.settings.clipboard_excluded_sites)
+                                                    .desired_width(f32::INFINITY)
+                                                    .font(egui::TextStyle::Monospace),
+                                            )
+                                            .changed()
+                                        {
+                                            app.save_settings();
+                                        }
+                                    });
+                                }
                             });
 
                             ui.add_space(12.0);
@@ -203,7 +300,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         app.save_settings();
                                         app.reconcile_queue();
                                         app.toasts
-                                            .push(format!("最大同时下载数已设为 {}", app.settings.max_down_tasks));
+                                            .push(format!("{}: {}", t!("settings_max_down"), app.settings.max_down_tasks));
                                     }
 
                                     cols[1].label(
@@ -217,7 +314,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     {
                                         app.save_settings();
                                         app.toasts
-                                            .push(format!("最大同时上传数已设为 {}", app.settings.max_up_tasks));
+                                            .push(format!("{}: {}", t!("settings_max_up"), app.settings.max_up_tasks));
                                     }
 
                                     cols[2].label(
@@ -231,10 +328,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         .show_ui(&mut cols[2], |ui| {
                                             for &n in &AppSettings::THREAD_OPTIONS {
                                                 let suffix = match n {
-                                                    1 => " (严格限流)",
-                                                    8 => " (默认推荐)",
-                                                    32 => " (最大)",
-                                                    _ => "",
+                                                    1 => format!(" ({})", t!("settings_threads_strict")),
+                                                    8 => format!(" ({})", t!("settings_threads_recommended")),
+                                                    32 => format!(" ({})", t!("settings_threads_max")),
+                                                    _ => String::new(),
                                                 };
                                                 ui.selectable_value(
                                                     &mut app.settings.default_threads,
@@ -246,7 +343,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     if app.settings.default_threads != prev_threads {
                                         app.save_settings();
                                         app.toasts
-                                            .push(format!("默认分片线程数已设为 {}", app.settings.default_threads));
+                                            .push(format!("{}: {}", t!("settings_default_threads"), app.settings.default_threads));
                                     }
                                 });
 
@@ -378,7 +475,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             app.settings.proxy_mode = *mode;
                                             app.save_settings();
-                                            app.toasts.push(format!("代理模式已切换：{}", label.as_ref()));
+                                            app.toasts.push(format!("{}: {}", t!("settings_g3_title"), label.as_ref()));
                                         }
                                     }
                                 });
@@ -491,10 +588,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         .show_ui(&mut cols[0], |ui| {
                                             for &mb in &AppSettings::WRITE_CACHE_OPTIONS {
                                                 let label = match mb {
-                                                    16 => "16 MB（低内存占用）",
-                                                    64 => "64 MB（推荐千兆均衡）",
-                                                    128 => "128 MB（万兆/SSD 保护）",
-                                                    _ => "",
+                                                    16 => t!("settings_cache_16").into_owned(),
+                                                    64 => t!("settings_cache_64").into_owned(),
+                                                    128 => t!("settings_cache_128").into_owned(),
+                                                    _ => format!("{mb} MB"),
                                                 };
                                                 ui.selectable_value(&mut app.settings.write_cache_mb, mb, label);
                                             }
@@ -502,7 +599,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     if app.settings.write_cache_mb != prev_cache {
                                         app.save_settings();
                                         app.toasts
-                                            .push(format!("写合并缓存已设为 {} MB", app.settings.write_cache_mb));
+                                            .push(format!("{}: {} MB", t!("settings_write_cache"), app.settings.write_cache_mb));
                                     }
 
                                     cols[1].label(
@@ -532,7 +629,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         });
                                     if app.settings.prealloc_mode != prev_prealloc {
                                         app.save_settings();
-                                        app.toasts.push("预分配策略已更新");
+                                        app.toasts.push(t!("toast_prealloc_updated").as_ref());
                                     }
                                 });
                             });

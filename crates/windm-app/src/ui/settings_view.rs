@@ -4,7 +4,7 @@ use egui::{
 };
 use rust_i18n::t;
 use windm_core::{
-    AppSettings, Language, NavView, PreallocMode, ProxyMode, default_clipboard_excluded_sites,
+    AppSettings, Language, PreallocMode, ProxyMode, default_clipboard_excluded_sites,
     default_clipboard_file_types,
 };
 use windm_platform::{pick_folder, play_completion_chime};
@@ -49,7 +49,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
 
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.button(t!("settings_back").as_ref()).clicked() {
-                                            app.current_view = NavView::Downloading;
+                                            app.current_view = app.previous_list_view;
                                         }
                                     });
                                 });

@@ -1,16 +1,18 @@
+use std::time::Instant;
+
 use egui::{
-    Align2, Area, Color32, CornerRadius, DragValue, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit,
+    Align, Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit,
     Window, vec2,
 };
 use rust_i18n::t;
 use windm_core::{
-    BatchMode, DownloadingStatusFilter, NavView, Protocol, Task, detect_protocol, expand_batch_urls,
-    normalize_download_url,
+    BatchMode, DownloadingStatusFilter, NavView, Protocol, Task, TaskStatus, detect_protocol, expand_batch_urls,
+    format_size_bytes, normalize_download_url,
 };
 use windm_platform::pick_folder;
 
-use crate::app::{NewTaskModalTab, WinDmApp};
-use crate::icons::{Icon, icon_button, paint_icon};
+use crate::app::{NewTaskModalTab, UrlProbeState, WinDmApp};
+use crate::icons::{Icon, country_display_name, icon_button, paint_country_flag, paint_icon};
 use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
@@ -30,23 +32,46 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         });
 
     let mut close_requested = false;
-    let mut confirm_requested = false;
+    let mut download_now_requested = false;
+    let mut download_later_requested = false;
+
+    let batch_urls = if app.new_task_modal.tab == NewTaskModalTab::Batch {
+        expand_batch_urls(&app.new_task_modal.batch)
+    } else {
+        Vec::new()
+    };
+    let has_batch_preview = app.new_task_modal.tab == NewTaskModalTab::Batch && !batch_urls.is_empty();
+
+    let modal_w = px(580.0);
+    let mut modal_h = px(358.0);
+    if app.new_task_modal.use_auth {
+        modal_h += px(32.0);
+    }
+    if has_batch_preview {
+        modal_h += px(84.0);
+    }
+    let modal_pos = egui::pos2(
+        screen.center().x - modal_w * 0.5,
+        (screen.center().y - px(215.0)).max(screen.top() + px(24.0)),
+    );
 
     Window::new("new_task_modal_win")
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(px(580.0), 0.0))
+        .fixed_pos(modal_pos)
+        .fixed_size(vec2(modal_w, modal_h))
         .order(Order::Foreground)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(px_i8(18))),
+                .inner_margin(Margin::same(px_i8(14))),
         )
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = px(6.0);
+
             // Header row: DownloadCloud Icon + Title + Single/Batch Tabs + Close
             ui.horizontal(|ui| {
                 let (cloud_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(18.0)), Sense::hover());
@@ -60,7 +85,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 ui.add_space(px(10.0));
 
                 Frame::NONE
-                    .fill(p.bg_card)
+                    .fill(p.bg_elevated)
+                    .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(px_i8(3)))
                     .show(ui, |ui| {
@@ -73,10 +99,15 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                 let btn = egui::Button::new(
                                     RichText::new(t!(key).as_ref())
                                         .size(font_size::button())
+                                        .strong()
                                         .color(if active { p.sky } else { p.text_muted }),
                                 )
                                 .fill(if active { p.bg_panel } else { Color32::TRANSPARENT })
-                                .stroke(Stroke::NONE)
+                                .stroke(if active {
+                                    Stroke::new(1.2, p.sky)
+                                } else {
+                                    Stroke::NONE
+                                })
                                 .corner_radius(CornerRadius::same(6));
                                 if ui.add(btn).clicked() {
                                     app.new_task_modal.tab = tab;
@@ -103,17 +134,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 });
             });
 
-            ui.add_space(px(8.0));
             ui.separator();
-            ui.add_space(px(10.0));
 
-            // Tab body
-            let batch_urls = if app.new_task_modal.tab == NewTaskModalTab::Batch {
-                expand_batch_urls(&app.new_task_modal.batch)
-            } else {
-                Vec::new()
-            };
-
+            // Tab body: compact layout with identical spacing across both tabs
             match app.new_task_modal.tab {
                 NewTaskModalTab::Single => {
                     let first_line = app
@@ -122,39 +145,67 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         .lines()
                         .map(str::trim)
                         .find(|s| !s.is_empty())
-                        .unwrap_or("");
-                    let detected = detect_protocol(first_line);
-                    let badge_text = match detected {
-                        Some(Protocol::Http) => format!("{}: HTTP/S", t!("modal_proto_detected")),
-                        Some(Protocol::Ftp) => format!("{}: FTP", t!("modal_proto_detected")),
-                        Some(Protocol::Bt) => format!("{}: BT", t!("modal_proto_detected")),
-                        Some(Protocol::Magnet) => format!("{}: Magnet", t!("modal_proto_detected")),
-                        None => t!("modal_proto_auto").into_owned(),
+                        .unwrap_or("")
+                        .to_string();
+                    let detected = detect_protocol(&first_line);
+                    let detected_badge = match detected {
+                        Some(Protocol::Http) => Some("HTTP/S"),
+                        Some(Protocol::Ftp) => Some("FTP"),
+                        Some(Protocol::Bt) => Some("BT"),
+                        Some(Protocol::Magnet) => Some("Magnet"),
+                        None => None,
                     };
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t!("modal_url_label").as_ref())
-                                .size(font_size::small())
-                                .color(p.text_secondary),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            Frame::NONE
-                                .fill(p.bg_elevated)
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(px_i8(7), px_i8(2)))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(badge_text)
-                                            .monospace()
-                                            .size(font_size::badge())
-                                            .color(p.text_secondary),
-                                    );
-                                });
-                        });
-                    });
+                    // Debounce URL probe when first line changes to a valid HTTP/FTP URL
+                    if matches!(detected, Some(Protocol::Http | Protocol::Ftp)) {
+                        if app.new_task_modal.probe_target_url != first_line {
+                            app.new_task_modal.probe_target_url = first_line.clone();
+                            app.new_task_modal.probe_last_edit = Some(Instant::now());
+                            app.new_task_modal.probe_state = UrlProbeState::Idle;
 
-                    ui.add_space(px(5.0));
+                            // Auto-populate inline credentials (e.g. ftp://user:pass@host/file)
+                            if let Ok(parsed) = url::Url::parse(&normalize_download_url(&first_line)) {
+                                let u = parsed.username();
+                                let pw = parsed.password().unwrap_or("");
+                                if !u.is_empty() || !pw.is_empty() {
+                                    app.new_task_modal.use_auth = true;
+                                    app.new_task_modal.auth_user = u.to_string();
+                                    app.new_task_modal.auth_pass = pw.to_string();
+                                }
+                            }
+                        }
+                    } else if !app.new_task_modal.probe_target_url.is_empty() {
+                        app.new_task_modal.reset_probe();
+                    }
+
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), px(18.0)),
+                        egui::Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(t!("modal_url_label").as_ref())
+                                    .size(font_size::small())
+                                    .color(p.text_secondary),
+                            );
+                            if let Some(proto_name) = detected_badge {
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    Frame::NONE
+                                        .fill(p.bg_elevated)
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(px_i8(6), px_i8(1)))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(proto_name)
+                                                    .monospace()
+                                                    .size(font_size::badge())
+                                                    .color(p.text_secondary),
+                                            );
+                                        });
+                                });
+                            }
+                        },
+                    );
+
                     let default_hint = t!("modal_url_placeholder").into_owned();
                     let url_hint = app
                         .new_task_modal
@@ -169,7 +220,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             .hint_text(url_hint),
                     );
 
-                    ui.add_space(px(5.0));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(t!("modal_samples").as_ref())
@@ -194,62 +244,43 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             );
                         }
                     });
+
+                    render_probe_info_card(app, ui, &p, matches!(detected, Some(Protocol::Http | Protocol::Ftp)));
                 }
                 NewTaskModalTab::Batch => {
-                    ui.label(
-                        RichText::new(t!("modal_batch_hint").as_ref())
-                            .size(font_size::small())
-                            .color(p.text_muted),
-                    );
-                    ui.add_space(px(7.0));
-
-                    let batch_hint = app
-                        .new_task_modal
-                        .batch_placeholder
-                        .clone()
-                        .unwrap_or_else(|| "https://example.com/files/pack_*.zip".to_string());
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t!("modal_batch_addr").as_ref())
-                                .size(font_size::small())
-                                .color(p.text_secondary),
-                        );
-                        ui.add(
-                            TextEdit::singleline(&mut app.new_task_modal.batch.template)
-                                .desired_width(px(370.0))
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(batch_hint),
-                        );
-                        if sample_chip(ui, &p, &t!("modal_batch_num_sample"), p.sky) {
-                            app.new_task_modal.batch.mode = BatchMode::Number;
-                            app.new_task_modal.batch_placeholder = Some(
-                                "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz".to_string(),
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), px(18.0)),
+                        egui::Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(t!("modal_batch_hint").as_ref())
+                                    .size(font_size::small())
+                                    .color(p.text_muted),
                             );
-                            app.new_task_modal.batch.num_from = 0;
-                            app.new_task_modal.batch.num_to = 10;
-                            app.new_task_modal.batch.num_width = 1;
-                        }
-                        if sample_chip(ui, &p, &t!("modal_batch_alpha_sample"), p.violet) {
-                            app.new_task_modal.batch.mode = BatchMode::Alpha;
-                            app.new_task_modal.batch_placeholder =
-                                Some("https://mirrors.example.com/volumes/pack_*.zip".to_string());
-                            app.new_task_modal.batch.alpha_from = "A".to_string();
-                            app.new_task_modal.batch.alpha_to = "E".to_string();
-                            app.new_task_modal.batch.case_sensitive = true;
-                        }
-                    });
+                        },
+                    );
 
-                    ui.add_space(px(7.0));
+                    let tpl_w = ui.available_width();
+                    centered_singleline_edit(
+                        ui,
+                        &p,
+                        &mut app.new_task_modal.batch.template,
+                        tpl_w,
+                        px(28.0),
+                        Align2::LEFT_CENTER,
+                        Some("https://example.com/files/pack_*.zip"),
+                        None,
+                    );
 
                     // GroupBox: Replace wildcard (*) with
                     Frame::NONE
                         .fill(p.bg_card)
                         .stroke(Stroke::new(1.0, p.border))
                         .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(px_i8(12)))
+                        .inner_margin(Margin::symmetric(px_i8(10), px_i8(8)))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = px(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(t!("modal_batch_replace_title").as_ref())
@@ -257,7 +288,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         .size(font_size::button())
                                         .color(p.text_primary),
                                 );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(format!(
                                             "{} {} {}",
@@ -272,73 +303,158 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                 });
                             });
 
-                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                if ui
-                                    .radio_value(
-                                        &mut app.new_task_modal.batch.mode,
-                                        BatchMode::Number,
-                                        t!("modal_batch_type_number").as_ref(),
-                                    )
-                                    .clicked()
-                                {
-                                    app.new_task_modal.batch_placeholder = Some(
-                                        "ftp://ftp.jaist.ac.jp/pub/apache/age/*.1.0/apache-age-1.1.0-src.tar.gz"
-                                            .to_string(),
-                                    );
-                                }
+                                ui.radio_value(
+                                    &mut app.new_task_modal.batch.mode,
+                                    BatchMode::Number,
+                                    t!("modal_batch_type_number").as_ref(),
+                                );
                                 ui.add_space(12.0);
-                                if ui
-                                    .radio_value(
-                                        &mut app.new_task_modal.batch.mode,
-                                        BatchMode::Alpha,
-                                        t!("modal_batch_type_alpha").as_ref(),
-                                    )
-                                    .clicked()
-                                {
-                                    app.new_task_modal.batch_placeholder =
-                                        Some("https://mirrors.example.com/volumes/pack_*.zip".to_string());
-                                }
+                                ui.radio_value(
+                                    &mut app.new_task_modal.batch.mode,
+                                    BatchMode::Alpha,
+                                    t!("modal_batch_type_alpha").as_ref(),
+                                );
                             });
 
-                            ui.add_space(4.0);
                             match app.new_task_modal.batch.mode {
                                 BatchMode::Number => {
                                     ui.horizontal(|ui| {
                                         ui.label(t!("modal_batch_from").as_ref());
-                                        ui.add(
-                                            DragValue::new(&mut app.new_task_modal.batch.num_from)
-                                                .range(0..=9999),
+                                        let from_resp = centered_singleline_edit(
+                                            ui,
+                                            &p,
+                                            &mut app.new_task_modal.num_from_text,
+                                            px(62.0),
+                                            px(26.0),
+                                            Align2::CENTER_CENTER,
+                                            None,
+                                            None,
                                         );
+                                        if from_resp.changed() {
+                                            app.new_task_modal.num_from_text.retain(|c| c.is_ascii_digit());
+                                            if let Ok(v) = app.new_task_modal.num_from_text.parse::<u32>() {
+                                                let clamped = v.min(9999);
+                                                app.new_task_modal.batch.num_from = clamped;
+                                                if clamped != v {
+                                                    app.new_task_modal.num_from_text = clamped.to_string();
+                                                }
+                                            } else if app.new_task_modal.num_from_text.is_empty() {
+                                                app.new_task_modal.batch.num_from = 0;
+                                            }
+                                        } else if from_resp.lost_focus()
+                                            && app.new_task_modal.num_from_text.is_empty()
+                                        {
+                                            app.new_task_modal.num_from_text = "0".to_string();
+                                        }
+
                                         ui.add_space(10.0);
                                         ui.label(t!("modal_batch_to").as_ref());
-                                        ui.add(
-                                            DragValue::new(&mut app.new_task_modal.batch.num_to).range(0..=9999),
+                                        let to_resp = centered_singleline_edit(
+                                            ui,
+                                            &p,
+                                            &mut app.new_task_modal.num_to_text,
+                                            px(62.0),
+                                            px(26.0),
+                                            Align2::CENTER_CENTER,
+                                            None,
+                                            None,
                                         );
+                                        if to_resp.changed() {
+                                            app.new_task_modal.num_to_text.retain(|c| c.is_ascii_digit());
+                                            if let Ok(v) = app.new_task_modal.num_to_text.parse::<u32>() {
+                                                let clamped = v.min(9999);
+                                                app.new_task_modal.batch.num_to = clamped;
+                                                if clamped != v {
+                                                    app.new_task_modal.num_to_text = clamped.to_string();
+                                                }
+                                            } else if app.new_task_modal.num_to_text.is_empty() {
+                                                app.new_task_modal.batch.num_to = 0;
+                                            }
+                                        } else if to_resp.lost_focus()
+                                            && app.new_task_modal.num_to_text.is_empty()
+                                        {
+                                            app.new_task_modal.num_to_text = "0".to_string();
+                                        }
+
                                         ui.add_space(10.0);
                                         ui.label(t!("modal_batch_len").as_ref());
-                                        ui.add(
-                                            DragValue::new(&mut app.new_task_modal.batch.num_width).range(1..=8),
+                                        let width_resp = centered_singleline_edit(
+                                            ui,
+                                            &p,
+                                            &mut app.new_task_modal.num_width_text,
+                                            px(46.0),
+                                            px(26.0),
+                                            Align2::CENTER_CENTER,
+                                            None,
+                                            None,
                                         );
+                                        if width_resp.changed() {
+                                            app.new_task_modal.num_width_text.retain(|c| c.is_ascii_digit());
+                                            if let Ok(v) = app.new_task_modal.num_width_text.parse::<usize>() {
+                                                if v == 0 {
+                                                    app.new_task_modal.batch.num_width = 1;
+                                                } else {
+                                                    let clamped = v.clamp(1, 10);
+                                                    app.new_task_modal.batch.num_width = clamped;
+                                                    if clamped != v {
+                                                        app.new_task_modal.num_width_text = clamped.to_string();
+                                                    }
+                                                }
+                                            } else if app.new_task_modal.num_width_text.is_empty() {
+                                                app.new_task_modal.batch.num_width = 1;
+                                            }
+                                        } else if width_resp.lost_focus() {
+                                            let clamped = app
+                                                .new_task_modal
+                                                .num_width_text
+                                                .parse::<usize>()
+                                                .unwrap_or(1)
+                                                .clamp(1, 10);
+                                            app.new_task_modal.batch.num_width = clamped;
+                                            app.new_task_modal.num_width_text = clamped.to_string();
+                                        }
                                     });
                                 }
                                 BatchMode::Alpha => {
                                     ui.horizontal(|ui| {
                                         ui.label(t!("modal_batch_from").as_ref());
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.new_task_modal.batch.alpha_from)
-                                                .char_limit(1)
-                                                .desired_width(36.0)
-                                                .font(egui::TextStyle::Monospace),
-                                        );
+                                        if centered_singleline_edit(
+                                            ui,
+                                            &p,
+                                            &mut app.new_task_modal.batch.alpha_from,
+                                            px(48.0),
+                                            px(26.0),
+                                            Align2::CENTER_CENTER,
+                                            None,
+                                            Some(1),
+                                        )
+                                        .changed()
+                                        {
+                                            app.new_task_modal
+                                                .batch
+                                                .alpha_from
+                                                .retain(|c| c.is_ascii_alphabetic());
+                                        }
                                         ui.add_space(10.0);
                                         ui.label(t!("modal_batch_to").as_ref());
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.new_task_modal.batch.alpha_to)
-                                                .char_limit(1)
-                                                .desired_width(36.0)
-                                                .font(egui::TextStyle::Monospace),
-                                        );
+                                        if centered_singleline_edit(
+                                            ui,
+                                            &p,
+                                            &mut app.new_task_modal.batch.alpha_to,
+                                            px(48.0),
+                                            px(26.0),
+                                            Align2::CENTER_CENTER,
+                                            None,
+                                            Some(1),
+                                        )
+                                        .changed()
+                                        {
+                                            app.new_task_modal
+                                                .batch
+                                                .alpha_to
+                                                .retain(|c| c.is_ascii_alphabetic());
+                                        }
                                         ui.add_space(10.0);
                                         ui.checkbox(
                                             &mut app.new_task_modal.batch.case_sensitive,
@@ -350,9 +466,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             }
 
                             if !batch_urls.is_empty() {
-                                ui.add_space(8.0);
                                 ui.separator();
-                                ui.add_space(6.0);
                                 let first = batch_urls.first().cloned().unwrap_or_default();
                                 let second = batch_urls
                                     .get(1)
@@ -362,42 +476,38 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
                                 preview_line(ui, &p, &t!("modal_preview_first"), &first);
                                 preview_line(ui, &p, &t!("modal_preview_second"), &second);
-                                ui.label(
-                                    RichText::new("   ...")
-                                        .monospace()
-                                        .size(font_size::small())
-                                        .color(p.text_muted),
-                                );
                                 preview_line(ui, &p, &t!("modal_preview_last"), &last);
                             }
                         });
                 }
             }
 
-            ui.add_space(px(10.0));
-
-            // Shared GroupBox: Authorization
+            // Shared GroupBox: Authorization (collapsed by default when unchecked)
             Frame::NONE
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(px_i8(12)))
+                .inner_margin(Margin::symmetric(px_i8(10), px_i8(6)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.add_space(px(5.0));
-                    ui.add_enabled_ui(app.new_task_modal.use_auth, |ui| {
+                    if app.new_task_modal.use_auth {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(t!("modal_auth_user").as_ref())
                                     .size(font_size::small())
                                     .color(p.text_muted),
                             );
-                            ui.add(
-                                TextEdit::singleline(&mut app.new_task_modal.auth_user)
-                                    .desired_width(px(180.0))
-                                    .hint_text(t!("modal_auth_user_hint").as_ref()),
+                            centered_singleline_edit(
+                                ui,
+                                &p,
+                                &mut app.new_task_modal.auth_user,
+                                px(180.0),
+                                px(26.0),
+                                Align2::LEFT_CENTER,
+                                Some(t!("modal_auth_user_hint").as_ref()),
+                                None,
                             );
                             ui.add_space(px(10.0));
                             ui.label(
@@ -405,17 +515,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                     .size(font_size::small())
                                     .color(p.text_muted),
                             );
-                            ui.add(
-                                TextEdit::singleline(&mut app.new_task_modal.auth_pass)
-                                    .password(true)
-                                    .desired_width(px(180.0))
-                                    .hint_text("••••••••"),
+                            centered_singleline_edit_password(
+                                ui,
+                                &p,
+                                &mut app.new_task_modal.auth_pass,
+                                px(180.0),
+                                px(26.0),
+                                "••••••••",
                             );
                         });
-                    });
+                    }
                 });
-
-            ui.add_space(px(10.0));
 
             // Shared Save Directory + Browse + Live Disk Free Space
             ui.horizontal(|ui| {
@@ -425,7 +535,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         .size(font_size::small())
                         .color(p.text_secondary),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!(
                             "{}: {} ({}:)",
@@ -439,19 +549,25 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     );
                 });
             });
-            ui.add_space(px(5.0));
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        TextEdit::singleline(&mut app.new_task_modal.save_dir)
-                            .desired_width((ui.available_width() - px(100.0)).max(px(220.0)))
-                            .font(egui::TextStyle::Monospace),
-                    )
-                    .changed()
+                let dir_w = (ui.available_width() - px(96.0)).max(px(220.0));
+                if centered_singleline_edit(
+                    ui,
+                    &p,
+                    &mut app.new_task_modal.save_dir,
+                    dir_w,
+                    px(28.0),
+                    Align2::LEFT_CENTER,
+                    None,
+                    None,
+                )
+                .changed()
                 {
                     app.new_task_modal.refresh_disk_info();
                 }
-                if ui.button(t!("modal_browse_dir").as_ref()).clicked()
+                if ui
+                    .add_sized(vec2(px(86.0), px(28.0)), egui::Button::new(t!("modal_browse_dir").as_ref()))
+                    .clicked()
                     && let Some(picked) = pick_folder(Some(&app.new_task_modal.save_dir))
                 {
                     app.new_task_modal.save_dir = picked;
@@ -459,12 +575,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
             });
 
-            ui.add_space(px(12.0));
+            // Absorb any minor height difference above the bottom button bar so both tabs stay flush
+            let rem_h = (ui.available_height() - px(30.0)).max(0.0);
+            if rem_h > 0.0 {
+                ui.add_space(rem_h);
+            }
 
             // Footer buttons
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ok_btn = egui::Button::new(
-                    RichText::new(t!("modal_confirm").as_ref())
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let now_btn = egui::Button::new(
+                    RichText::new(t!("modal_download_now").as_ref())
                         .size(font_size::button())
                         .strong()
                         .color(Color32::WHITE),
@@ -472,9 +592,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 .fill(p.sky_btn)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(px(80.0), px(30.0)));
-                if ui.add(ok_btn).clicked() {
-                    confirm_requested = true;
+                .min_size(vec2(px(88.0), px(30.0)));
+                if ui.add(now_btn).clicked() {
+                    download_now_requested = true;
+                }
+
+                let later_btn = egui::Button::new(
+                    RichText::new(t!("modal_download_later").as_ref())
+                        .size(font_size::button())
+                        .color(p.text_primary),
+                )
+                .fill(p.bg_elevated)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(px(88.0), px(30.0)));
+                if ui.add(later_btn).clicked() {
+                    download_later_requested = true;
                 }
 
                 let cancel_btn = egui::Button::new(
@@ -496,7 +629,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         app.new_task_modal.open = false;
     }
 
-    if confirm_requested {
+    if download_now_requested || download_later_requested {
+        let start_immediately = download_now_requested;
         let save_dir = if app.new_task_modal.save_dir.trim().is_empty() {
             app.settings.download_dir.clone()
         } else {
@@ -523,7 +657,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 let count = urls.len();
                 for u in &urls {
                     let id = app.runtime.next_task_id();
-                    let task = Task::new_queued_from_url(
+                    let mut task = Task::new_queued_from_url(
                         id,
                         u,
                         &save_dir,
@@ -532,9 +666,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         auth_user.clone(),
                         auth_pass.clone(),
                     );
+                    if !start_immediately {
+                        task.status = TaskStatus::Paused;
+                    }
                     app.tasks.push(task);
                 }
                 app.new_task_modal.urls_text.clear();
+                app.new_task_modal.reset_probe();
                 app.toasts.push(format!("{} ({count})", t!("toast_added_tasks")));
             }
             NewTaskModalTab::Batch => {
@@ -549,7 +687,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 let count = urls.len();
                 for u in &urls {
                     let id = app.runtime.next_task_id();
-                    let task = Task::new_queued_from_url(
+                    let mut task = Task::new_queued_from_url(
                         id,
                         u,
                         &save_dir,
@@ -558,6 +696,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         auth_user.clone(),
                         auth_pass.clone(),
                     );
+                    if !start_immediately {
+                        task.status = TaskStatus::Paused;
+                    }
                     app.tasks.push(task);
                 }
                 app.toasts
@@ -570,10 +711,121 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         if app.selected_task_id.is_none() {
             app.selected_task_id = app.tasks.last().map(|t| t.id.clone());
         }
-        app.reconcile_queue();
+        if start_immediately {
+            app.reconcile_queue();
+        }
         app.save_tasks();
         app.new_task_modal.open = false;
     }
+}
+
+fn render_probe_info_card(
+    app: &WinDmApp,
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    is_probeable_url: bool,
+) {
+    Frame::NONE
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(px_i8(10), px_i8(8)))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match &app.new_task_modal.probe_state {
+                UrlProbeState::Idle => {
+                    let msg = if is_probeable_url {
+                        t!("modal_probing").into_owned()
+                    } else {
+                        format!("{} : —   |   {} : —", t!("modal_file_size"), t!("modal_server"))
+                    };
+                    ui.label(
+                        RichText::new(msg)
+                            .size(font_size::small())
+                            .color(p.text_muted),
+                    );
+                }
+                UrlProbeState::Probing => {
+                    ui.label(
+                        RichText::new(t!("modal_probing").as_ref())
+                            .size(font_size::small())
+                            .color(p.sky),
+                    );
+                }
+                UrlProbeState::Failed(err) => {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}:", t!("modal_server")))
+                                .size(font_size::small())
+                                .color(p.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(err)
+                                .size(font_size::small())
+                                .color(p.rose),
+                        );
+                    });
+                }
+                UrlProbeState::Ready(info) => {
+                    let size_str = match info.total_bytes {
+                        Some(b) if b > 0 => format_size_bytes(b),
+                        _ => t!("modal_size_unknown").into_owned(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}:", t!("modal_file_size")))
+                                .size(font_size::small())
+                                .color(p.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(size_str)
+                                .monospace()
+                                .strong()
+                                .size(font_size::small())
+                                .color(p.text_primary),
+                        );
+
+                        ui.add_space(px(14.0));
+                        ui.label(
+                            RichText::new(format!("{}:", t!("modal_server")))
+                                .size(font_size::small())
+                                .color(p.text_muted),
+                        );
+
+                        if let Some(code) = &info.country_code {
+                            let (flag_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(12.0)), Sense::hover());
+                            paint_country_flag(ui.painter(), flag_r, code, p.border);
+                            let cname = country_display_name(code, app.settings.language);
+                            ui.label(
+                                RichText::new(cname)
+                                    .size(font_size::small())
+                                    .color(p.text_primary),
+                            );
+                        }
+
+                        let (tier_key, tier_color) = if info.latency_ms < 80 {
+                            ("modal_latency_near", p.emerald)
+                        } else if info.latency_ms < 220 {
+                            ("modal_latency_medium", p.amber)
+                        } else {
+                            ("modal_latency_far", p.rose)
+                        };
+                        let latency_text = format!(
+                            "· {} {} {}（{}）",
+                            t!("modal_latency_approx"),
+                            info.latency_ms,
+                            t!("modal_latency_ms"),
+                            t!(tier_key)
+                        );
+                        ui.label(
+                            RichText::new(latency_text)
+                                .size(font_size::small())
+                                .color(tier_color),
+                        );
+                    });
+                }
+            }
+        });
 }
 
 fn sample_chip(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, color: Color32) -> bool {
@@ -582,6 +834,88 @@ fn sample_chip(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, color:
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(5));
     ui.add(btn).clicked()
+}
+
+/// Custom singleline `TextEdit` container that guarantees exact vertical (and optional horizontal)
+/// centering regardless of `interact_size.y` or font baseline metrics.
+fn centered_singleline_edit(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    text: &mut String,
+    width: f32,
+    height: f32,
+    align: Align2,
+    hint: Option<&str>,
+    char_limit: Option<usize>,
+) -> egui::Response {
+    centered_singleline_edit_inner(ui, p, text, width, height, align, hint, char_limit, false)
+}
+
+fn centered_singleline_edit_password(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    text: &mut String,
+    width: f32,
+    height: f32,
+    hint: &str,
+) -> egui::Response {
+    centered_singleline_edit_inner(ui, p, text, width, height, Align2::LEFT_CENTER, Some(hint), None, true)
+}
+
+fn centered_singleline_edit_inner(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    text: &mut String,
+    width: f32,
+    height: f32,
+    align: Align2,
+    hint: Option<&str>,
+    char_limit: Option<usize>,
+    password: bool,
+) -> egui::Response {
+    let (box_rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(box_rect) {
+        let fill = if ui.is_enabled() {
+            p.bg_card
+        } else {
+            p.alpha(p.bg_card, 160)
+        };
+        ui.painter().rect(
+            box_rect,
+            CornerRadius::same(6),
+            fill,
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let pad_x = px(8.0);
+    let text_h = ui.text_style_height(&egui::TextStyle::Monospace);
+    let edit_rect = egui::Rect::from_center_size(
+        box_rect.center(),
+        vec2((box_rect.width() - pad_x * 2.0).max(10.0), text_h),
+    );
+    let mut child_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    child_ui.spacing_mut().interact_size.y = 0.0;
+
+    let mut edit = TextEdit::singleline(text)
+        .desired_width(edit_rect.width())
+        .frame(Frame::NONE)
+        .margin(Margin::ZERO)
+        .font(egui::TextStyle::Monospace)
+        .align(align)
+        .password(password);
+    if let Some(h) = hint {
+        edit = edit.hint_text(h);
+    }
+    if let Some(limit) = char_limit {
+        edit = edit.char_limit(limit);
+    }
+    child_ui.add(edit)
 }
 
 fn preview_line(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, value: &str) {

@@ -11,7 +11,7 @@ use windm_platform::{
 };
 
 use crate::i18n::{apply_language_and_fonts, detect_initial_language};
-use crate::runtime::EngineRuntime;
+use crate::runtime::{EngineRuntime, UrlProbeResult};
 use crate::theme::{Palette, apply_theme};
 use crate::ui;
 
@@ -29,39 +29,70 @@ pub enum NewTaskModalTab {
 }
 
 #[derive(Debug, Clone)]
+pub enum UrlProbeState {
+    Idle,
+    Probing,
+    Ready(UrlProbeResult),
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
 pub struct NewTaskModalState {
     pub open: bool,
     pub tab: NewTaskModalTab,
     pub urls_text: String,
     pub url_placeholder: Option<String>,
     pub batch: BatchSpec,
-    pub batch_placeholder: Option<String>,
+    pub num_from_text: String,
+    pub num_to_text: String,
+    pub num_width_text: String,
     pub use_auth: bool,
     pub auth_user: String,
     pub auth_pass: String,
     pub save_dir: String,
     pub save_dir_disk: DiskSpaceInfo,
+    pub probe_seq: u64,
+    pub probe_target_url: String,
+    pub probe_last_edit: Option<Instant>,
+    pub probe_last_sent_url: String,
+    pub probe_state: UrlProbeState,
 }
 
 impl NewTaskModalState {
     pub fn new(default_dir: &str) -> Self {
+        let batch = BatchSpec::default();
         Self {
             open: false,
             tab: NewTaskModalTab::Single,
             urls_text: String::new(),
             url_placeholder: None,
-            batch: BatchSpec::default(),
-            batch_placeholder: None,
+            num_from_text: batch.num_from.to_string(),
+            num_to_text: batch.num_to.to_string(),
+            num_width_text: batch.num_width.to_string(),
+            batch,
             use_auth: false,
             auth_user: String::new(),
             auth_pass: String::new(),
             save_dir: default_dir.to_string(),
             save_dir_disk: disk_free_space_for_path(default_dir),
+            probe_seq: 0,
+            probe_target_url: String::new(),
+            probe_last_edit: None,
+            probe_last_sent_url: String::new(),
+            probe_state: UrlProbeState::Idle,
         }
     }
 
     pub fn refresh_disk_info(&mut self) {
         self.save_dir_disk = disk_free_space_for_path(&self.save_dir);
+    }
+
+    pub fn reset_probe(&mut self) {
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        self.probe_target_url.clear();
+        self.probe_last_edit = None;
+        self.probe_last_sent_url.clear();
+        self.probe_state = UrlProbeState::Idle;
     }
 }
 
@@ -90,6 +121,7 @@ pub struct WinDmApp {
     pub default_dir_disk: DiskSpaceInfo,
 
     pub current_view: NavView,
+    pub previous_list_view: NavView,
     pub sub_status_filter: DownloadingStatusFilter,
     pub completed_proto_filter: CompletedProtoFilter,
     pub search_query: String,
@@ -141,6 +173,7 @@ impl WinDmApp {
             backend_info,
             default_dir_disk,
             current_view: NavView::Downloading,
+            previous_list_view: NavView::Downloading,
             sub_status_filter: DownloadingStatusFilter::All,
             completed_proto_filter: CompletedProtoFilter::All,
             search_query: String::new(),
@@ -254,6 +287,7 @@ impl WinDmApp {
         self.new_task_modal.urls_text = url;
         self.new_task_modal.save_dir = self.settings.download_dir.clone();
         self.new_task_modal.refresh_disk_info();
+        self.new_task_modal.reset_probe();
         self.new_task_modal.open = true;
     }
 
@@ -328,6 +362,41 @@ impl WinDmApp {
         self.runtime
             .poll_events(&mut self.tasks, &mut self.dht_nodes, &self.settings, &mut self.toasts);
 
+        for (seq, _url, res) in self.runtime.drain_url_probes() {
+            if seq == self.new_task_modal.probe_seq {
+                self.new_task_modal.probe_state = match res {
+                    Ok(info) => UrlProbeState::Ready(info),
+                    Err(e) => UrlProbeState::Failed(e),
+                };
+                ctx.request_repaint();
+            }
+        }
+
+        if self.new_task_modal.open
+            && self.new_task_modal.tab == NewTaskModalTab::Single
+            && !self.new_task_modal.probe_target_url.is_empty()
+            && self.new_task_modal.probe_target_url != self.new_task_modal.probe_last_sent_url
+            && self
+                .new_task_modal
+                .probe_last_edit
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(380))
+        {
+            let target = self.new_task_modal.probe_target_url.clone();
+            self.new_task_modal.probe_seq = self.new_task_modal.probe_seq.wrapping_add(1);
+            self.new_task_modal.probe_last_sent_url = target.clone();
+            self.new_task_modal.probe_last_edit = None;
+            self.new_task_modal.probe_state = UrlProbeState::Probing;
+            self.runtime.probe_url(
+                self.new_task_modal.probe_seq,
+                target,
+                &self.settings,
+                self.new_task_modal.use_auth,
+                self.new_task_modal.auth_user.clone(),
+                self.new_task_modal.auth_pass.clone(),
+            );
+            ctx.request_repaint();
+        }
+
         if self.settings.clipboard_monitor
             && let Some(clip_text) = self.clipboard_watcher.poll_changed_text()
             && let Some(url) = match_clipboard_download_url(
@@ -382,6 +451,11 @@ impl WinDmApp {
 
         if has_active_animation {
             ctx.request_repaint_after(Duration::from_millis(66));
+        } else if self.new_task_modal.open
+            && (self.new_task_modal.probe_last_edit.is_some()
+                || matches!(self.new_task_modal.probe_state, UrlProbeState::Probing))
+        {
+            ctx.request_repaint_after(Duration::from_millis(100));
         } else if self.settings.clipboard_monitor {
             ctx.request_repaint_after(Duration::from_millis(450));
         } else {

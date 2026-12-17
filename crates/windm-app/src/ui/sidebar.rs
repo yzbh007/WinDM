@@ -159,6 +159,9 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
             None,
             app.current_view == NavView::Settings,
         ) {
+            if app.current_view != NavView::Settings {
+                app.previous_list_view = app.current_view;
+            }
             app.current_view = NavView::Settings;
             if close_on_pick {
                 app.mobile_sidebar_open = false;

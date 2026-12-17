@@ -42,6 +42,7 @@ bytes = "1"
 rusqlite = { version = "0.35", features = ["bundled"] }
 sha2 = "0.11"
 url = "2"
+maxminddb = "0.34"
 base64 = "0.22"
 http = "1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }

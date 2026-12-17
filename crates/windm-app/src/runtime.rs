@@ -10,14 +10,21 @@ use windm_engine_bt::{BtManager, BtTaskSnapshot};
 use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task};
 use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
-    test_proxy_connectivity,
+    probe_http_url, test_proxy_connectivity,
 };
-use windm_platform::play_completion_chime;
+use windm_platform::{lookup_country_code, play_completion_chime};
 use windm_storage::{StorageDb, compute_sha256_file, default_db_path, remove_file_if_exists};
 
 struct RunningTaskControl {
     pause_tx: watch::Sender<bool>,
     cancel_tx: watch::Sender<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UrlProbeResult {
+    pub total_bytes: Option<u64>,
+    pub country_code: Option<String>,
+    pub latency_ms: u64,
 }
 
 enum RuntimeEvent {
@@ -65,6 +72,8 @@ pub struct EngineRuntime {
     bt_poller_started: Arc<std::sync::atomic::AtomicBool>,
     event_tx: mpsc::Sender<RuntimeEvent>,
     event_rx: mpsc::Receiver<RuntimeEvent>,
+    probe_tx: mpsc::Sender<(u64, String, Result<UrlProbeResult, String>)>,
+    probe_rx: mpsc::Receiver<(u64, String, Result<UrlProbeResult, String>)>,
     next_id_seq: u64,
 }
 
@@ -82,6 +91,7 @@ impl EngineRuntime {
             .expect("failed to open sqlite db");
 
         let (event_tx, event_rx) = mpsc::channel();
+        let (probe_tx, probe_rx) = mpsc::channel();
         let now_seq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -96,6 +106,8 @@ impl EngineRuntime {
             bt_poller_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             event_tx,
             event_rx,
+            probe_tx,
+            probe_rx,
             next_id_seq: now_seq,
         }
     }
@@ -787,5 +799,83 @@ impl EngineRuntime {
             self.save_tasks(tasks);
         }
         need_save
+    }
+
+    pub fn probe_url(
+        &self,
+        seq: u64,
+        url: String,
+        settings: &AppSettings,
+        use_auth: bool,
+        auth_user: String,
+        auth_pass: String,
+    ) {
+        let proxy = ProxyConfig::from_settings(
+            settings.proxy_mode,
+            &settings.proxy_host,
+            &settings.proxy_port,
+            &settings.proxy_user,
+            &settings.proxy_pass,
+        );
+        let tx = self.probe_tx.clone();
+        self.rt.spawn(async move {
+            let normalized = windm_core::normalize_download_url(&url);
+            let proto = windm_core::detect_protocol(&normalized);
+            let res = match proto {
+                Some(Protocol::Http) => {
+                    match probe_http_url(&normalized, &proxy, use_auth, &auth_user, &auth_pass).await {
+                        Ok(info) => Ok(UrlProbeResult {
+                            total_bytes: info.total_bytes,
+                            country_code: info.server_ip.and_then(lookup_country_code),
+                            latency_ms: info.latency_ms,
+                        }),
+                        Err(e) => Err(e),
+                    }
+                }
+                Some(Protocol::Ftp) => {
+                    let parsed = url::Url::parse(&normalized).map_err(|e| e.to_string());
+                    match parsed {
+                        Ok(u) => {
+                            let host = u.host_str().unwrap_or("").to_string();
+                            let port = u.port_or_known_default().unwrap_or(21);
+                            if host.is_empty() {
+                                Err("Missing host".to_string())
+                            } else {
+                                let start = std::time::Instant::now();
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    tokio::net::TcpStream::connect((host.as_str(), port)),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(stream)) => {
+                                        let latency_ms = start.elapsed().as_millis().max(1) as u64;
+                                        let ip = stream.peer_addr().ok().map(|a| a.ip());
+                                        Ok(UrlProbeResult {
+                                            total_bytes: None,
+                                            country_code: ip.and_then(lookup_country_code),
+                                            latency_ms,
+                                        })
+                                    }
+                                    Ok(Err(e)) => Err(e.to_string()),
+                                    Err(_) => Err("Connection timed out".to_string()),
+                                }
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Err("Unsupported protocol for probe".to_string()),
+            };
+            let _ = tx.send((seq, url, res));
+        });
+    }
+
+    pub fn drain_url_probes(&self) -> Vec<(u64, String, Result<UrlProbeResult, String>)> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.probe_rx.try_recv() {
+            out.push(item);
+        }
+        out
     }
 }

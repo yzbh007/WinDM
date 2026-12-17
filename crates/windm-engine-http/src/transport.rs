@@ -415,3 +415,128 @@ pub async fn try_http3_probe(url_str: &str) -> Option<String> {
     });
     Some(remote)
 }
+
+#[derive(Debug, Clone)]
+pub struct UrlProbeInfo {
+    pub total_bytes: Option<u64>,
+    pub latency_ms: u64,
+    pub server_ip: Option<std::net::IpAddr>,
+    pub status_code: u16,
+}
+
+fn parse_content_range_total(val: &str) -> Option<u64> {
+    let (_, total_part) = val.split_once('/')?;
+    let trimmed = total_part.trim();
+    if trimmed == "*" {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+/// Probe an HTTP/HTTPS URL for file size, server IP, and round-trip connection latency.
+pub async fn probe_http_url(
+    url: &str,
+    proxy: &ProxyConfig,
+    use_auth: bool,
+    auth_user: &str,
+    auth_pass: &str,
+) -> Result<UrlProbeInfo, String> {
+    let mut headers = HeaderMap::new();
+    if use_auth && (!auth_user.is_empty() || !auth_pass.is_empty()) {
+        headers.insert(http::header::AUTHORIZATION, basic_auth_header(auth_user, auth_pass));
+    }
+
+    let start = Instant::now();
+    let head_res = tokio::time::timeout(
+        Duration::from_secs(6),
+        send_hyper_request(url, Method::HEAD, &headers, proxy),
+    )
+    .await
+    .map_err(|_| "Probe timed out".to_string())?;
+
+    let mut opened = match head_res {
+        Ok(resp) => resp,
+        Err(e) => return Err(e),
+    };
+    let mut latency_ms = start.elapsed().as_millis().max(1) as u64;
+
+    let mut total_bytes = opened
+        .response
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+
+    let head_status = opened.response.status();
+    if total_bytes.is_none()
+        || head_status == StatusCode::METHOD_NOT_ALLOWED
+        || head_status == StatusCode::NOT_IMPLEMENTED
+    {
+        let mut range_headers = headers.clone();
+        range_headers.insert(http::header::RANGE, HeaderValue::from_static("bytes=0-0"));
+        let r_start = Instant::now();
+        if let Ok(Ok(range_opened)) = tokio::time::timeout(
+            Duration::from_secs(6),
+            send_hyper_request(url, Method::GET, &range_headers, proxy),
+        )
+        .await
+        {
+            latency_ms = r_start.elapsed().as_millis().max(1) as u64;
+            let r_status = range_opened.response.status();
+            let parsed_total = range_opened
+                .response
+                .headers()
+                .get(http::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_total)
+                .or_else(|| {
+                    if r_status == StatusCode::OK {
+                        range_opened
+                            .response
+                            .headers()
+                            .get(http::header::CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                    } else {
+                        None
+                    }
+                });
+            if parsed_total.is_some() {
+                total_bytes = parsed_total;
+            }
+            opened = range_opened;
+        }
+    }
+
+    let final_status = opened.response.status();
+    if !final_status.is_success() {
+        let reason = final_status.canonical_reason().unwrap_or("");
+        return Err(format!("HTTP {} {reason}", final_status.as_u16()).trim().to_string());
+    }
+
+    let server_ip = if !proxy.is_active() {
+        opened
+            .peer_addr
+            .parse::<SocketAddr>()
+            .ok()
+            .map(|a| a.ip())
+            .or_else(|| opened.peer_addr.parse::<std::net::IpAddr>().ok())
+    } else if let Ok(parsed) = Url::parse(&opened.final_url)
+        && let Some(host) = parsed.host_str()
+    {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        tokio::net::lookup_host((host, port))
+            .await
+            .ok()
+            .and_then(|mut it| it.next().map(|a| a.ip()))
+    } else {
+        None
+    };
+
+    Ok(UrlProbeInfo {
+        total_bytes,
+        latency_ms,
+        server_ip,
+        status_code: opened.response.status().as_u16(),
+    })
+}

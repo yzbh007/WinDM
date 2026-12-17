@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 windm-core.workspace = true
+maxminddb.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

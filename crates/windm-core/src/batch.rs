@@ -168,7 +168,7 @@ pub fn expand_batch_urls(spec: &BatchSpec) -> Vec<String> {
         BatchMode::Number => {
             let from = spec.num_from;
             let to = spec.num_to.clamp(from, from.saturating_add(200));
-            let width = spec.num_width.clamp(1, 8);
+            let width = spec.num_width.clamp(1, 10);
             for i in from..=to {
                 let token = format!("{i:0width$}");
                 out.push(tpl.replacen('*', &token, 1));

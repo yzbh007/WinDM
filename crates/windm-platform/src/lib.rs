@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod dialog;
 pub mod fonts;
 pub mod fs_info;
+pub mod geoip;
 pub mod sound;
 pub mod telemetry;
 
@@ -9,5 +10,6 @@ pub use clipboard::ClipboardWatcher;
 pub use dialog::{open_in_explorer, pick_folder};
 pub use fonts::{LoadedFonts, load_system_fonts_for_language, system_text_scale_factor};
 pub use fs_info::{DiskSpaceInfo, default_download_dir, disk_free_space_for_path};
+pub use geoip::lookup_country_code;
 pub use sound::play_completion_chime;
 pub use telemetry::{ProcessTelemetry, TelemetrySample};

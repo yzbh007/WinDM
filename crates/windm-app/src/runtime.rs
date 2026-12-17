@@ -769,13 +769,7 @@ impl EngineRuntime {
                         t.status = TaskStatus::Failed;
                         t.down_speed = 0.0;
                         t.connections.clear();
-                        t.error_msg = error.clone();
-                        let localized_err = crate::i18n::localize_error_message(&error);
-                        toasts.push(format!(
-                            "{}: {} ({localized_err})",
-                            rust_i18n::t!("toast_download_failed"),
-                            t.name
-                        ));
+                        t.error_msg = error;
                     }
                     need_reconcile = true;
                     need_save = true;

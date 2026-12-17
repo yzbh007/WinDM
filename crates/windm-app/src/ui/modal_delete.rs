@@ -40,7 +40,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 .inner_margin(Margin::same(px_i8(18))),
         )
         .show(ctx, |ui| {
-            let (title, subtitle, chk_label, chk_disabled) = match &app.delete_modal {
+            let (title, subtitle, chk_label, chk_disabled, confirm_label) = match &app.delete_modal {
                 DeleteConfirmState::Single {
                     task_name,
                     file_missing,
@@ -58,12 +58,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         t!("delete_chk_single").into_owned()
                     },
                     *file_missing,
+                    t!("delete_confirm_btn").into_owned(),
                 ),
                 DeleteConfirmState::ClearCompleted { count, .. } => (
                     t!("delete_title_clear").into_owned(),
-                    format!("{} ({count})", t!("delete_clear_subtitle")),
+                    format!("{} ({count} {})", t!("delete_clear_subtitle"), t!("delete_count_unit")),
                     t!("delete_chk_clear").into_owned(),
                     false,
+                    format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
                 ),
                 DeleteConfirmState::Closed => return,
             };
@@ -120,7 +122,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             ui.add_space(px(14.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let confirm_btn = egui::Button::new(
-                    RichText::new(t!("delete_confirm_btn").as_ref())
+                    RichText::new(confirm_label)
                         .size(font_size::button())
                         .strong()
                         .color(Color32::WHITE),

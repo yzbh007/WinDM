@@ -1,6 +1,5 @@
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, vec2};
 use rust_i18n::t;
-use windm_core::format_speed_mbps;
 
 use crate::app::WinDmApp;
 use crate::theme::{font_size, layout, px, px_i8};
@@ -8,8 +7,6 @@ use crate::theme::{font_size, layout, px, px_i8};
 pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
     let p = app.palette();
     let sample = app.telemetry.current();
-    let total_down = app.total_down_speed();
-    let total_up = app.total_up_speed();
 
     let panel_resp = egui::Panel::bottom("statusbar")
         .exact_size(layout::statusbar_height())
@@ -97,25 +94,6 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                         p.violet,
                     );
                 }
-
-                // Right side global down/up speeds
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("↑ {}", format_speed_mbps(total_up)))
-                            .monospace()
-                            .strong()
-                            .size(font_size::small())
-                            .color(p.violet),
-                    );
-                    ui.add_space(px(14.0));
-                    ui.label(
-                        RichText::new(format!("↓ {}", format_speed_mbps(total_down)))
-                            .monospace()
-                            .strong()
-                            .size(font_size::small())
-                            .color(p.sky),
-                    );
-                });
             });
         });
 

@@ -16,6 +16,7 @@ use crate::ui::inspector;
 
 enum RowAction {
     Select(String),
+    SelectAndOpenInspector(String),
     Prioritize(String),
     Pause(String),
     Resume(String),
@@ -28,11 +29,6 @@ enum RowAction {
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     let p = app.palette();
     ui.spacing_mut().item_spacing.y = 0.0;
-
-    let has_visible_tasks = !app.filtered_task_indices().is_empty();
-    if !has_visible_tasks && app.inspector_open {
-        app.inspector_open = false;
-    }
 
     // 1. Subheader bar (single crisp 1px bottom border, no 4-sided box stroke)
     let sub_bg = if p.is_dark {
@@ -55,26 +51,6 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let insp_active = app.inspector_open && has_visible_tasks;
-                        if icon_text_btn(
-                            ui,
-                            Icon::PanelBottom,
-                            &t!("action_inspector"),
-                            if insp_active { p.sky } else { p.text_secondary },
-                            if insp_active {
-                                p.alpha(p.sky_btn, 36)
-                            } else {
-                                Color32::TRANSPARENT
-                            },
-                            p.bg_elevated,
-                        ) && has_visible_tasks
-                        {
-                            app.inspector_open = !app.inspector_open;
-                        }
-
-                        let sep_r = ui.allocate_exact_size(vec2(1.0, px(15.0)), Sense::hover()).0;
-                        ui.painter().rect_filled(sep_r, 0.0, p.border);
-
                         if app.current_view == NavView::Downloading {
                             render_downloading_batch_buttons(app, ui);
                         } else {
@@ -97,7 +73,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     // 3. Scrollable Task List
     ui.allocate_ui(vec2(ui.available_width(), list_h), |ui| {
         Frame::NONE
-            .inner_margin(Margin::same(px_i8(12)))
+            .inner_margin(Margin::symmetric(px_i8(12), px_i8(8)))
             .show(ui, |ui| {
                 ScrollArea::vertical()
                     .id_salt("task_list_scroll")
@@ -410,7 +386,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     let mut drop_target: Option<(String, bool)> = None;
     let mut dragged_label: Option<String> = None;
 
-    ui.spacing_mut().item_spacing.y = px(7.0);
+    ui.spacing_mut().item_spacing.y = px(5.0);
 
     for idx in indices {
         let task = &app.tasks[idx];
@@ -428,6 +404,9 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         let card_hovered = prev_rect
             .zip(pointer_pos)
             .is_some_and(|(r, pos)| r.contains(pos));
+        if card_hovered && app.dragging_task_id.is_none() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         let hover_border = if p.is_dark {
             Color32::from_rgb(0x33, 0x41, 0x55)
         } else {
@@ -448,20 +427,21 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             .fill(if is_dragged { p.alpha(p.sky_btn, 28) } else { card_fill })
             .stroke(card_stroke)
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(px_i8(12), px_i8(9)))
+            .inner_margin(Margin::symmetric(px_i8(12), px_i8(6)))
             .show(ui, |ui| {
-                let top_row_h = px(22.0);
+                let top_row_h = px(20.0);
                 let row_w = ui.available_width();
                 ui.set_width(row_w);
                 ui.set_max_width(row_w);
                 let item_gap = px(6.0);
                 let grip_alloc_w = px(14.0);
                 let grip_total_w = if can_drag { grip_alloc_w + item_gap } else { 0.0 };
+                let extra_insp_w = if !app.inspector_open { px(28.0) } else { 0.0 };
                 let actions_width = match task.status {
                     TaskStatus::Queued => px(86.0),
                     TaskStatus::Completed if task.proto.is_p2p() && !is_missing => px(86.0),
                     _ => px(56.0),
-                };
+                } + extra_insp_w;
                 let body_width = (row_w - grip_total_w - actions_width - item_gap).max(80.0);
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
@@ -497,6 +477,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_max_width(body_width);
+                            ui.spacing_mut().interact_size.y = 0.0;
                             // Row 1: Proto badge + Filename + Missing badge (fixed height to align with grip & actions)
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.allocate_ui_with_layout(
@@ -529,8 +510,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                             // Row 2: Progress bar (for non-completed tasks)
                             let pct = task.progress_pct();
                             if task.status != TaskStatus::Completed {
-                                ui.add_space(px(4.0));
-                                let bar_h = px(5.0);
+                                ui.add_space(px(3.5));
+                                let bar_h = px(4.5);
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), bar_h),
                                     Sense::hover(),
@@ -560,7 +541,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                             }
 
                             // Row 3: Size/Pct/Conn on left + Status/Speed/ETA on right
-                            ui.add_space(px(4.0));
+                            ui.add_space(px(3.5));
                             ui.horizontal(|ui| {
                                 let meta_size = px(11.0);
                                 if task.status == TaskStatus::Completed {
@@ -854,7 +835,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                 }
                             }
                             TaskStatus::Completed => {
-                                let del_tip = if is_missing { t!("row_remove") } else { t!("row_delete") };
+                                let del_tip = t!("row_remove");
                                 if icon_button(
                                     ui,
                                     Icon::Trash,
@@ -906,6 +887,21 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     }
                                 }
                             }
+                        }
+                        if !app.inspector_open
+                            && icon_button(
+                                ui,
+                                Icon::PanelBottom,
+                                btn_sz,
+                                p.text_muted,
+                                p.sky,
+                                Color32::TRANSPARENT,
+                                p.bg_elevated,
+                                &t!("action_inspector"),
+                            )
+                            .clicked()
+                        {
+                            pending_action = Some(RowAction::SelectAndOpenInspector(task_id.clone()));
                         }
                         },
                     );
@@ -977,6 +973,9 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
 fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
     match action {
         RowAction::Select(id) => {
+            app.selected_task_id = Some(id);
+        }
+        RowAction::SelectAndOpenInspector(id) => {
             app.selected_task_id = Some(id);
             app.inspector_open = true;
         }

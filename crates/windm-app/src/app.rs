@@ -103,9 +103,12 @@ pub struct WinDmApp {
     pub delete_modal: DeleteConfirmState,
     pub toasts: ToastQueue,
     pub clipboard_watcher: ClipboardWatcher,
+    pub global_down_history: Vec<f64>,
+    pub global_up_history: Vec<f64>,
 
     pending_theme_toggle: bool,
     last_db_checkpoint: Instant,
+    last_speed_sample: Instant,
     palette: Palette,
 }
 
@@ -150,8 +153,11 @@ impl WinDmApp {
             delete_modal: DeleteConfirmState::Closed,
             toasts: ToastQueue::default(),
             clipboard_watcher: ClipboardWatcher::new(Duration::from_millis(450)),
+            global_down_history: vec![0.0; 30],
+            global_up_history: vec![0.0; 30],
             pending_theme_toggle: false,
             last_db_checkpoint: Instant::now(),
+            last_speed_sample: Instant::now(),
             palette,
         }
     }
@@ -209,7 +215,6 @@ impl WinDmApp {
             apply_language_and_fonts(ctx, lang);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
             self.save_settings();
-            self.toasts.push(format!("Language: {}", lang.native_name()));
             ctx.request_repaint();
         }
     }
@@ -315,7 +320,7 @@ impl WinDmApp {
         indices.first().and_then(|&idx| self.tasks.get(idx))
     }
 
-    fn tick_background_state(&mut self) {
+    fn tick_background_state(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts.retain_alive(now);
         self.telemetry.sample_if_due(Duration::from_millis(1500));
@@ -333,6 +338,24 @@ impl WinDmApp {
         {
             self.open_new_task_modal_with_url(url);
             self.toasts.push(rust_i18n::t!("toast_clipboard_captured").as_ref());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+
+        // Sample global down/up throughput every 500ms for the sidebar dual-line sparkline
+        if now.saturating_duration_since(self.last_speed_sample) >= Duration::from_millis(500) {
+            self.last_speed_sample = now;
+            let down = self.total_down_speed();
+            let up = self.total_up_speed();
+            self.global_down_history.push(down);
+            if self.global_down_history.len() > 30 {
+                self.global_down_history.remove(0);
+            }
+            self.global_up_history.push(up);
+            if self.global_up_history.len() > 30 {
+                self.global_up_history.remove(0);
+            }
         }
 
         // Checkpoint active download segment bitmaps to SQLite WAL every 5s for crash-safe resume
@@ -347,7 +370,9 @@ impl WinDmApp {
     fn schedule_repaint(&self, ctx: &egui::Context) {
         let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if is_minimized {
-            // 0% GPU repaint when minimized
+            if self.settings.clipboard_monitor {
+                ctx.request_repaint_after(Duration::from_millis(450));
+            }
             return;
         }
 
@@ -377,7 +402,7 @@ impl eframe::App for WinDmApp {
     }
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_pending_theme_toggle(ctx);
-        self.tick_background_state();
+        self.tick_background_state(ctx);
         self.schedule_repaint(ctx);
     }
 

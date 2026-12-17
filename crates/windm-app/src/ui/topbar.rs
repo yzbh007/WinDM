@@ -1,5 +1,6 @@
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, TextEdit, vec2};
 use rust_i18n::t;
+use windm_core::NavView;
 
 use crate::app::WinDmApp;
 use crate::icons::{Icon, icon_button, paint_icon};
@@ -118,7 +119,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     app.open_new_task_modal();
                 }
 
-                // Right-aligned search box & theme toggle
+                // Right-aligned theme toggle, inspector toggle & search box
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let theme_icon = if p.is_dark { Icon::Sun } else { Icon::Moon };
                     if icon_button(
@@ -134,6 +135,46 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     .clicked()
                     {
                         app.request_theme_toggle(&ctx);
+                    }
+
+                    ui.add_space(px(4.0));
+
+                    let in_settings = app.current_view == NavView::Settings;
+                    let insp_active = app.inspector_open && !in_settings;
+                    let insp_fg = if in_settings {
+                        p.alpha(p.text_muted, 90)
+                    } else if insp_active {
+                        p.sky
+                    } else {
+                        p.text_secondary
+                    };
+                    let insp_hover_fg = if in_settings { insp_fg } else { p.text_primary };
+                    let insp_bg = if insp_active {
+                        p.alpha(p.sky_btn, 36)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let insp_hover_bg = if in_settings {
+                        Color32::TRANSPARENT
+                    } else if insp_active {
+                        p.alpha(p.sky_btn, 52)
+                    } else {
+                        p.bg_elevated
+                    };
+                    if icon_button(
+                        ui,
+                        Icon::PanelBottom,
+                        vec2(action_h, action_h),
+                        insp_fg,
+                        insp_hover_fg,
+                        insp_bg,
+                        insp_hover_bg,
+                        &t!("action_inspector"),
+                    )
+                    .clicked()
+                        && !in_settings
+                    {
+                        app.inspector_open = !app.inspector_open;
                     }
 
                     ui.add_space(px(6.0));

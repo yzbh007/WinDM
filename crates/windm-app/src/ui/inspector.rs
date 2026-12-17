@@ -1,16 +1,16 @@
-use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use rust_i18n::t;
-use windm_core::{BucketState, InspectorTab, Protocol, Task, TaskStatus, format_size_mb, format_speed_mbps};
+use windm_core::{BucketState, InspectorTab, Protocol, Task, TaskStatus, format_size_mb};
 
 use crate::app::WinDmApp;
-use crate::theme::{font_size, layout, px, px_i8};
+use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     let p = app.palette();
     let selected_id = app.selected_task().map(|t| t.id.clone());
 
     let full_w = ui.available_width();
-    let drawer_h = ui.available_height().max(layout::inspector_height());
+    let drawer_h = ui.available_height().max(px(140.0));
     let outer_resp = Frame::NONE.fill(p.bg_panel).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.set_width(full_w);
@@ -39,21 +39,6 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                 app.inspector_tab = tab;
                             }
                         }
-
-                        if let Some(task) = app.selected_task() {
-                            let task_name = task.name.clone();
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(task_name)
-                                            .monospace()
-                                            .size(font_size::small())
-                                            .color(p.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
                     },
                 );
             });
@@ -67,12 +52,12 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
         );
 
             // Inspector Body (Overview adapts to exact bounds without scrollbars; Files/Peers scroll)
-            let body_pad = px_i8(14);
+            let body_pad = px_i8(12);
             Frame::NONE.inner_margin(Margin::same(body_pad)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(px(8.0), px(7.0));
                 // Frame::show advances top cursor by body_pad but does not shrink max_rect.bottom
-                // by bottom margin; subtract body_pad so cards never overflow beneath the statusbar.
-                let body_h = (ui.available_height() - body_pad as f32).max(px(100.0));
+                // by bottom margin; subtract body_pad + 2px stroke/rounding tolerance so top & bottom margins match.
+                let body_h = (ui.available_height() - body_pad as f32 - 2.0).max(px(100.0));
 
                 if app.inspector_tab == InspectorTab::Overview {
                     let Some(id) = selected_id else {
@@ -91,17 +76,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                     };
 
                     let mut want_compute_sha256 = false;
-                    let stacked = ui.available_width() < px(440.0);
-                    if stacked {
-                        ScrollArea::vertical()
-                            .id_salt("inspector_overview_scroll")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
-                                    want_compute_sha256 = render_overview(app, ui, task, body_h);
-                                }
-                            });
-                    } else if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
+                    if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                         want_compute_sha256 = render_overview(app, ui, task, body_h);
                     }
                     if want_compute_sha256
@@ -129,7 +104,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                             match app.inspector_tab {
                             InspectorTab::Overview => {}
                             InspectorTab::Files => {
-                                ui.spacing_mut().item_spacing.y = px(7.0);
+                                ui.spacing_mut().item_spacing.y = px(5.0);
                                 let mut toast_msg: Option<String> = None;
                                 let mut bt_file_update: Option<(String, Vec<usize>)> = None;
                                 if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
@@ -140,9 +115,10 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                             .fill(p.bg_card)
                                             .stroke(Stroke::new(1.0, p.border))
                                             .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(px_i8(12), px_i8(8)))
+                                            .inner_margin(Margin::symmetric(px_i8(12), px_i8(4)))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
+                                                ui.spacing_mut().interact_size.y = 0.0;
                                                 ui.horizontal(|ui| {
                                                     let mut file_toggled = ui
                                                         .checkbox(&mut file.checked, "")
@@ -280,35 +256,22 @@ fn inspector_tab_btn(ui: &mut Ui, p: &crate::theme::Palette, label: &str, active
 }
 
 fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bool {
-    let mut clicked_compute_sha256 = false;
     let p = app.palette();
-    let total_w = ui.available_width().max(120.0);
-    let gap = px(14.0);
-    let stacked = total_w < px(560.0);
-    let (left_w, right_w) = if stacked {
-        (total_w, total_w)
-    } else {
-        let lw = ((total_w - gap) * 0.583).max(160.0);
-        let rw = (total_w - gap - lw).max(120.0);
-        (lw, rw)
-    };
-    let left_card_h = if stacked { px(164.0) } else { avail_h.max(px(100.0)) };
-    let right_card_h = if stacked { px(124.0) } else { left_card_h };
-
+    let card_w = ui.available_width().max(120.0);
+    let card_h = avail_h.max(px(100.0));
     let card_pad = px_i8(12);
     let card_pad_2x = card_pad as f32 * 2.0;
 
-    let render_left_card = |ui: &mut Ui, w: f32, h: f32| -> bool {
-        let mut sha_clicked = false;
-        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+    let mut sha_clicked = false;
+    ui.allocate_ui_with_layout(vec2(card_w, card_h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
             Frame::NONE
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(card_pad))
                 .show(ui, |ui| {
-                    let inner_w = (w - card_pad_2x).max(80.0);
-                    let inner_h = (h - card_pad_2x).max(80.0);
+                let inner_w = (card_w - card_pad_2x).max(80.0);
+                let inner_h = (card_h - card_pad_2x).max(80.0);
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.set_min_height(inner_h);
@@ -362,13 +325,13 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
 
                         ui.add_space(px(8.0));
 
-                        // Chunk Grid (8 / 16 / 24 columns) - adaptive height so never overflows or pushes card taller
-                        let cols = if slots <= 8 {
-                            8
-                        } else if slots <= 32 {
+                        // Full-width Chunk Grid (16 / 24 / 32 columns) - adaptive height without overflow
+                        let cols = if slots <= 16 {
                             16
-                        } else {
+                        } else if slots <= 48 {
                             24
+                        } else {
+                            32
                         };
                         let rows = slots.div_ceil(cols);
                         let cell_gap = px(3.0);
@@ -376,7 +339,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                         let footer_h = px(8.0) + 1.0 + px(6.0) + meta_row_h + px(4.0) + meta_row_h;
                         let avail_grid_h = (inner_h - header_h - px(8.0) - footer_h).max(px(16.0));
                         let cell_h = ((avail_grid_h - (rows.saturating_sub(1)) as f32 * cell_gap) / rows as f32)
-                            .clamp(2.0, px(13.0));
+                            .clamp(2.0, px(14.0));
                         let (grid_rect, _) = ui.allocate_exact_size(vec2(inner_w, avail_grid_h), Sense::hover());
 
                         let cell_w = (grid_rect.width() - (cols.saturating_sub(1)) as f32 * cell_gap) / cols as f32;
@@ -418,9 +381,34 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                 && task.proto != Protocol::Magnet;
                             ui.allocate_ui_with_layout(
                                 vec2(inner_w, meta_row_h),
-                                egui::Layout::right_to_left(egui::Align::Center),
+                                egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
+                                    let btn_reserve = if show_sha_btn { px(110.0) } else { 0.0 };
+                                    let meta_text = format!(
+                                        "{}: {}   {}: {}",
+                                        t!("inspector_proto"),
+                                        task.negotiated_proto,
+                                        t!("inspector_hash"),
+                                        task.hash_algo
+                                    );
+                                    ui.scope(|ui| {
+                                        ui.set_max_width((inner_w - btn_reserve).max(120.0));
+                                        let resp = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(meta_text)
+                                                    .monospace()
+                                                    .size(font_size::small())
+                                                    .color(p.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if let Some(hex) = &task.sha256_hex {
+                                            resp.on_hover_text(format!("SHA-256: {hex}"));
+                                        }
+                                    });
+
                                     if show_sha_btn {
+                                        ui.add_space(px(8.0));
                                         ui.scope(|ui| {
                                             ui.spacing_mut().button_padding = vec2(px(7.0), px(1.0));
                                             ui.spacing_mut().interact_size.y = 0.0;
@@ -441,28 +429,6 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                             }
                                         });
                                     }
-
-                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        let meta_text = format!(
-                                            "{}: {}   {}: {}",
-                                            t!("inspector_proto"),
-                                            task.negotiated_proto,
-                                            t!("inspector_hash"),
-                                            task.hash_algo
-                                        );
-                                        let resp = ui.add(
-                                            egui::Label::new(
-                                                RichText::new(meta_text)
-                                                    .monospace()
-                                                    .size(font_size::small())
-                                                    .color(p.text_secondary),
-                                            )
-                                            .truncate(),
-                                        );
-                                        if let Some(hex) = &task.sha256_hex {
-                                            resp.on_hover_text(format!("SHA-256: {hex}"));
-                                        }
-                                    });
                                 },
                             );
                             ui.add_space(px(4.0));
@@ -485,110 +451,13 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                     });
             },
         );
-        sha_clicked
-    };
-
-    let render_right_card = |ui: &mut Ui, w: f32, h: f32| {
-        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-            Frame::NONE
-                .fill(p.bg_card)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(card_pad))
-                .show(ui, |ui| {
-                    let inner_w = (w - card_pad_2x).max(80.0);
-                    let inner_h = (h - card_pad_2x).max(60.0);
-                    ui.set_width(inner_w);
-                    ui.set_max_width(inner_w);
-                    ui.set_min_height(inner_h);
-                    ui.set_max_height(inner_h);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let stroke_col = if task.proto.is_p2p() { p.violet } else { p.sky_btn_hover };
-                        let header_h = px(22.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(inner_w, header_h),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(t!("inspector_sparkline_title").as_ref())
-                                        .size(font_size::button())
-                                        .strong()
-                                        .color(p.text_primary),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format_speed_mbps(task.down_speed))
-                                            .monospace()
-                                            .size(font_size::monospace())
-                                            .color(p.sky),
-                                    );
-                                });
-                            },
-                        );
-
-                        ui.add_space(px(8.0));
-                        let plot_h = (inner_h - header_h - px(8.0)).max(px(36.0));
-                        let (plot_rect, _) = ui.allocate_exact_size(vec2(inner_w, plot_h), Sense::hover());
-                        paint_sparkline(
-                            ui.painter(),
-                            plot_rect,
-                            &task.speed_history,
-                            stroke_col,
-                            p.alpha(stroke_col, 42),
-                        );
-                    });
-                });
-        });
-    };
-
-    if stacked {
-        ui.spacing_mut().item_spacing.y = gap;
-        clicked_compute_sha256 = render_left_card(ui, left_w, left_card_h);
-        render_right_card(ui, right_w, right_card_h);
-    } else {
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.horizontal_top(|ui| {
-            clicked_compute_sha256 = render_left_card(ui, left_w, left_card_h);
-            render_right_card(ui, right_w, right_card_h);
-        });
-    }
-    clicked_compute_sha256
+    sha_clicked
 }
 
 fn legend_dot(ui: &mut Ui, color: Color32, label: &str, text_color: Color32) {
     ui.label(RichText::new(label).size(font_size::small()).color(text_color));
     let (r, _) = ui.allocate_exact_size(vec2(px(8.5), px(8.5)), Sense::hover());
     ui.painter().rect_filled(r, 2.0, color);
-}
-
-fn paint_sparkline(painter: &egui::Painter, rect: Rect, data: &[f64], stroke_col: Color32, fill_col: Color32) {
-    if data.len() < 2 || rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-    let max_val = data.iter().copied().fold(20.0_f64, f64::max) * 1.15;
-    let step_x = rect.width() / (data.len() - 1) as f32;
-
-    let mut pts: Vec<Pos2> = Vec::with_capacity(data.len());
-    for (i, &v) in data.iter().enumerate() {
-        let x = rect.left() + i as f32 * step_x;
-        let norm = (v / max_val).clamp(0.0, 1.0) as f32;
-        let y = rect.bottom() - norm * (rect.height() - 8.0) - 3.0;
-        pts.push(pos2(x, y));
-    }
-
-    // Subtle filled area beneath curve using vertical quads
-    for pair in pts.windows(2) {
-        let poly = vec![
-            pair[0],
-            pair[1],
-            pos2(pair[1].x, rect.bottom()),
-            pos2(pair[0].x, rect.bottom()),
-        ];
-        painter.add(egui::Shape::convex_polygon(poly, fill_col, Stroke::NONE));
-    }
-
-    painter.add(egui::Shape::line(pts, Stroke::new(1.8, stroke_col)));
 }
 
 fn render_connections(app: &WinDmApp, ui: &mut Ui, task: &Task) {

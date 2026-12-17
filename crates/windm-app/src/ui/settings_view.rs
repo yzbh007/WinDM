@@ -105,7 +105,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             app.settings.download_dir = dir.clone();
                                             app.refresh_default_dir_disk();
                                             app.save_settings();
-                                            app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
                                         }
                                     });
                                     ui.label(
@@ -134,11 +133,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         |_| {},
                                     ) {
                                         app.save_settings();
-                                        app.toasts.push(if app.settings.auto_resume {
-                                            t!("toast_auto_resume_on").into_owned()
-                                        } else {
-                                            t!("toast_auto_resume_off").into_owned()
-                                        });
                                     }
 
                                     ui.add_space(px(6.0));
@@ -179,11 +173,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             app.clipboard_watcher.reset_baseline();
                                         }
                                         app.save_settings();
-                                        app.toasts.push(if app.settings.clipboard_monitor {
-                                            t!("toast_clipboard_on").into_owned()
-                                        } else {
-                                            t!("toast_clipboard_off").into_owned()
-                                        });
                                     }
 
                                     if app.settings.clipboard_monitor {
@@ -209,7 +198,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                         app.settings.clipboard_excluded_sites =
                                                             default_clipboard_excluded_sites();
                                                         app.save_settings();
-                                                        app.toasts.push(t!("toast_clipboard_reset").as_ref());
                                                     }
                                                 });
                                             });
@@ -264,11 +252,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         {
                                             app.save_settings();
                                             app.reconcile_queue();
-                                            app.toasts.push(format!(
-                                                "{}: {}",
-                                                t!("settings_max_down"),
-                                                app.settings.max_down_tasks
-                                            ));
                                         }
 
                                         cols[1].label(
@@ -281,11 +264,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             .changed()
                                         {
                                             app.save_settings();
-                                            app.toasts.push(format!(
-                                                "{}: {}",
-                                                t!("settings_max_up"),
-                                                app.settings.max_up_tasks
-                                            ));
                                         }
 
                                         cols[2].label(
@@ -318,11 +296,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             });
                                         if app.settings.default_threads != prev_threads {
                                             app.save_settings();
-                                            app.toasts.push(format!(
-                                                "{}: {}",
-                                                t!("settings_default_threads"),
-                                                app.settings.default_threads
-                                            ));
                                         }
                                     });
 
@@ -464,7 +437,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                                 app.settings.proxy_mode = *mode;
                                                 app.save_settings();
-                                                app.toasts.push(format!("{}: {}", t!("settings_g3_title"), label.as_ref()));
                                             }
                                         }
                                     });
@@ -590,11 +562,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             });
                                         if app.settings.write_cache_mb != prev_cache {
                                             app.save_settings();
-                                            app.toasts.push(format!(
-                                                "{}: {} MB",
-                                                t!("settings_write_cache"),
-                                                app.settings.write_cache_mb
-                                            ));
                                         }
 
                                         cols[1].label(
@@ -624,7 +591,6 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             });
                                         if app.settings.prealloc_mode != prev_prealloc {
                                             app.save_settings();
-                                            app.toasts.push(t!("toast_prealloc_updated").as_ref());
                                         }
                                     });
                                 });

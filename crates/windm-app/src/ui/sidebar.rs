@@ -1,6 +1,6 @@
-use egui::{Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Area, Color32, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use rust_i18n::t;
-use windm_core::{NavView, TaskStatus};
+use windm_core::{NavView, TaskStatus, format_speed_mbps};
 
 use crate::app::WinDmApp;
 use crate::icons::{Icon, paint_icon};
@@ -136,8 +136,8 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
             }
         }
 
-        // Push bottom section to bottom
-        let remain = (ui.available_height() - px(74.0)).max(8.0);
+        // Push bottom section ("全局设置" + Network Sparkline + Disk Free Space) to bottom
+        let remain = (ui.available_height() - px(164.0)).max(8.0);
         ui.add_space(remain);
 
         // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
@@ -165,7 +165,10 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
             }
         }
 
-        ui.add_space(px(4.0));
+        ui.add_space(px(6.0));
+        render_global_throughput_card(app, ui);
+
+        ui.add_space(px(6.0));
         ui.horizontal(|ui| {
             ui.add_space(px(6.0));
             ui.label(
@@ -185,6 +188,108 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
             });
         });
     });
+}
+
+fn render_global_throughput_card(app: &WinDmApp, ui: &mut Ui) {
+    let p = app.palette();
+    let total_down = app.total_down_speed();
+    let total_up = app.total_up_speed();
+
+    Frame::NONE
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(px_i8(8), px_i8(7)))
+        .show(ui, |ui| {
+            let inner_w = ui.available_width();
+            ui.set_width(inner_w);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // Top row: live down (sky) & up (violet) throughput
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("↓ {}", format_speed_mbps(total_down)))
+                            .monospace()
+                            .strong()
+                            .size(px(10.5))
+                            .color(p.sky),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("↑ {}", format_speed_mbps(total_up)))
+                                .monospace()
+                                .strong()
+                                .size(px(10.5))
+                                .color(p.violet),
+                        );
+                    });
+                });
+
+                ui.add_space(px(5.0));
+
+                // Dual-line throughput sparkline (down = sky, up = violet, low-alpha area fills)
+                let (plot_rect, _) = ui.allocate_exact_size(vec2(inner_w, px(44.0)), Sense::hover());
+                paint_dual_sparkline(
+                    ui.painter(),
+                    plot_rect,
+                    &app.global_down_history,
+                    &app.global_up_history,
+                    p.sky_btn_hover,
+                    p.alpha(p.sky_btn_hover, 38),
+                    p.violet,
+                    p.alpha(p.violet, 32),
+                );
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_dual_sparkline(
+    painter: &egui::Painter,
+    rect: Rect,
+    down_data: &[f64],
+    up_data: &[f64],
+    down_stroke: Color32,
+    down_fill: Color32,
+    up_stroke: Color32,
+    up_fill: Color32,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let max_val = down_data
+        .iter()
+        .chain(up_data.iter())
+        .copied()
+        .fold(10.0_f64, f64::max)
+        * 1.15;
+
+    let draw_series = |data: &[f64], stroke_col: Color32, fill_col: Color32| {
+        if data.len() < 2 {
+            return;
+        }
+        let step_x = rect.width() / (data.len() - 1) as f32;
+        let mut pts: Vec<Pos2> = Vec::with_capacity(data.len());
+        for (i, &v) in data.iter().enumerate() {
+            let x = rect.left() + i as f32 * step_x;
+            let norm = (v / max_val).clamp(0.0, 1.0) as f32;
+            let y = rect.bottom() - norm * (rect.height() - 4.0) - 1.5;
+            pts.push(pos2(x, y));
+        }
+        for pair in pts.windows(2) {
+            let poly = vec![
+                pair[0],
+                pair[1],
+                pos2(pair[1].x, rect.bottom()),
+                pos2(pair[0].x, rect.bottom()),
+            ];
+            painter.add(egui::Shape::convex_polygon(poly, fill_col, Stroke::NONE));
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(1.5, stroke_col)));
+    };
+
+    draw_series(up_data, up_stroke, up_fill);
+    draw_series(down_data, down_stroke, down_fill);
 }
 
 fn nav_item(

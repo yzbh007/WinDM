@@ -99,7 +99,8 @@ pub fn icon_button(
         if fill != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 7.0, fill);
         }
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(15.0, 15.0));
+        let icon_side = (size.x.min(size.y) * 0.52).clamp(14.0, 26.0);
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
         paint_icon(
             ui.painter(),
             icon_rect,

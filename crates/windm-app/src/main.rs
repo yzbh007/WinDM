@@ -174,8 +174,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("WinDM — 高性能桌面下载器")
             .with_icon(std::sync::Arc::new(build_app_icon()))
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([787.0, 560.0]),
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([820.0, 580.0]),
         ..Default::default()
     };
 

@@ -1,5 +1,82 @@
-use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
+use std::sync::OnceLock;
+
+use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, Visuals};
 use windm_core::{Protocol, ThemeMode};
+
+static UI_SCALE: OnceLock<f32> = OnceLock::new();
+
+/// System text scale factor (from Windows Accessibility `TextScaleFactor`, e.g. 1.4 for 140%).
+/// Applied directly to integer pixel font sizes & layout dimensions while keeping `zoom_factor = 1.0`
+/// so egui rasterizes crisp pixel-aligned glyphs without blurry fractional canvas scaling.
+pub fn ui_scale() -> f32 {
+    *UI_SCALE.get_or_init(windm_platform::system_text_scale_factor)
+}
+
+#[inline]
+pub fn px(base: f32) -> f32 {
+    (base * ui_scale()).round()
+}
+
+#[inline]
+pub fn px_i8(base: i8) -> i8 {
+    ((base as f32) * ui_scale()).round().clamp(0.0, 120.0) as i8
+}
+
+/// Centralized typography scale (integer pixel sizes scaled by Windows `TextScaleFactor`).
+pub mod font_size {
+    use super::px;
+
+    #[inline]
+    pub fn heading() -> f32 {
+        px(18.0)
+    }
+    #[inline]
+    pub fn subheading() -> f32 {
+        px(14.5)
+    }
+    #[inline]
+    pub fn body() -> f32 {
+        px(13.0)
+    }
+    #[inline]
+    pub fn button() -> f32 {
+        px(12.5)
+    }
+    #[inline]
+    pub fn monospace() -> f32 {
+        px(12.0)
+    }
+    #[inline]
+    pub fn small() -> f32 {
+        px(11.5)
+    }
+    #[inline]
+    pub fn badge() -> f32 {
+        px(10.5)
+    }
+}
+
+/// Shared chrome dimensions so docked panels, overlays, and toasts stay aligned.
+pub mod layout {
+    use super::px;
+
+    #[inline]
+    pub fn topbar_height() -> f32 {
+        px(48.0)
+    }
+    #[inline]
+    pub fn statusbar_height() -> f32 {
+        px(28.0)
+    }
+    #[inline]
+    pub fn sidebar_width() -> f32 {
+        px(196.0)
+    }
+    #[inline]
+    pub fn inspector_height() -> f32 {
+        px(244.0)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -61,8 +138,8 @@ impl Palette {
                 bg_hover: Color32::from_rgb(0xcb, 0xd5, 0xe1),
                 border: Color32::from_rgb(0xcb, 0xd5, 0xe1),
                 text_primary: Color32::from_rgb(0x0f, 0x17, 0x2a),
-                text_secondary: Color32::from_rgb(0x33, 0x41, 0x55),
-                text_muted: Color32::from_rgb(0x64, 0x74, 0x8b),
+                text_secondary: Color32::from_rgb(0x1e, 0x29, 0x3b),
+                text_muted: Color32::from_rgb(0x47, 0x55, 0x69),
 
                 sky: Color32::from_rgb(0x02, 0x84, 0xc7),
                 sky_btn: Color32::from_rgb(0x02, 0x84, 0xc7),
@@ -154,9 +231,38 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
 
     let mut style: Style = (*ctx.style_of(egui_theme)).clone();
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.scroll.bar_width = 6.0;
+    style.text_styles = [
+        (
+            TextStyle::Heading,
+            FontId::new(font_size::heading(), FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Body,
+            FontId::new(font_size::body(), FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Button,
+            FontId::new(font_size::button(), FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(font_size::monospace(), FontFamily::Monospace),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(font_size::small(), FontFamily::Proportional),
+        ),
+    ]
+    .into();
+    style.spacing.item_spacing = egui::vec2(px(8.0), px(7.0));
+    style.spacing.button_padding = egui::vec2(px(11.0), px(5.0));
+    style.spacing.interact_size = egui::vec2(px(40.0), px(26.0));
+    style.spacing.indent = px(18.0);
+    style.spacing.combo_height = px(220.0);
+    style.spacing.icon_width = px(14.0);
+    style.spacing.icon_width_inner = px(8.0);
+    style.spacing.icon_spacing = px(6.0);
+    style.spacing.scroll.bar_width = px(6.0).max(6.0);
     ctx.set_style_of(egui_theme, style);
 
     p

@@ -226,12 +226,17 @@ pub fn load_system_fonts_for_language(language: Language) -> LoadedFonts {
         }
     }
 
+    // Prefer static Regular monospace fonts (Consolas) over variable fonts
+    // (`CascadiaMono.ttf` / `CascadiaCode.ttf` on Windows 11 ship as variable
+    // fonts with an `fvar` table; egui's `ab_glyph` rasterizer renders their
+    // default base outline without variation interpolation, which appears overly
+    // thin/washed-out).
     let monospace = find_first_font(
         &dirs,
         &[
+            ("consola.ttf", 0),
             ("CascadiaMono.ttf", 0),
             ("CascadiaCode.ttf", 0),
-            ("consola.ttf", 0),
             ("lucon.ttf", 0),
         ],
     );
@@ -240,6 +245,49 @@ pub fn load_system_fonts_for_language(language: Language) -> LoadedFonts {
         proportional_chain,
         monospace,
     }
+}
+
+/// Read Windows Accessibility "Text size" (`HKCU\Software\Microsoft\Accessibility\TextScaleFactor`),
+/// which browsers (Chrome/Edge) apply to CSS `rem` typography & layout while `winit`/`eframe` ignores it.
+/// Returns a clamped scale factor in `1.0..=2.0` (e.g. `140` -> `1.4`).
+pub fn system_text_scale_factor() -> f32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        };
+        use windows::core::w;
+
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Accessibility"),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+            .is_ok()
+            {
+                let mut val: u32 = 100;
+                let mut val_size = std::mem::size_of::<u32>() as u32;
+                let mut reg_type = REG_VALUE_TYPE::default();
+                let res = RegQueryValueExW(
+                    hkey,
+                    w!("TextScaleFactor"),
+                    None,
+                    Some(&mut reg_type),
+                    Some((&mut val as *mut u32).cast::<u8>()),
+                    Some(&mut val_size),
+                );
+                let _ = RegCloseKey(hkey);
+                if res.is_ok() && (100..=225).contains(&val) {
+                    return (val as f32 / 100.0).clamp(1.0, 2.0);
+                }
+            }
+        }
+    }
+    1.0
 }
 
 #[cfg(test)]

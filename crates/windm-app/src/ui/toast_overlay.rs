@@ -3,6 +3,7 @@ use std::time::Instant;
 use egui::{Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, vec2};
 
 use crate::app::WinDmApp;
+use crate::theme::{font_size, layout, px, px_i8};
 
 pub fn show(app: &WinDmApp, ctx: &egui::Context) {
     if app.toasts.is_empty() {
@@ -14,7 +15,7 @@ pub fn show(app: &WinDmApp, ctx: &egui::Context) {
 
     Area::new(Id::unique("toast_overlay"))
         .order(Order::Tooltip)
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -38.0))
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-px(16.0), -(layout::statusbar_height() + px(10.0))))
         .interactable(false)
         .show(ctx, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
@@ -38,15 +39,20 @@ pub fn show(app: &WinDmApp, ctx: &egui::Context) {
                     Frame::NONE
                         .fill(bg)
                         .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(px_i8(14), px_i8(9)))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 3.0, p.sky_btn_hover);
-                                ui.label(RichText::new(&toast.message).size(11.5).strong().color(fg));
+                                let (dot, _) = ui.allocate_exact_size(vec2(px(6.5), px(6.5)), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), px(3.2), p.sky_btn_hover);
+                                ui.label(
+                                    RichText::new(&toast.message)
+                                        .size(font_size::button())
+                                        .strong()
+                                        .color(fg),
+                                );
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(px(5.0));
                 }
             });
         });

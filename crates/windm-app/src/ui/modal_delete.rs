@@ -4,6 +4,7 @@ use windm_core::TaskStatus;
 
 use crate::app::{DeleteConfirmState, WinDmApp};
 use crate::icons::{Icon, paint_icon};
+use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     let p = app.palette();
@@ -29,14 +30,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(380.0, 0.0))
+        .fixed_size(vec2(px(400.0), 0.0))
         .order(Order::Foreground)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(16)),
+                .inner_margin(Margin::same(px_i8(18))),
         )
         .show(ctx, |ui| {
             let (title, subtitle, chk_label, chk_disabled) = match &app.delete_modal {
@@ -68,30 +69,39 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             };
 
             ui.horizontal_top(|ui| {
-                let (icon_box, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                let (icon_box, _) = ui.allocate_exact_size(vec2(px(36.0), px(36.0)), Sense::hover());
                 ui.painter()
                     .rect_filled(icon_box, CornerRadius::same(10), p.alpha(p.rose, 38));
                 paint_icon(
                     ui.painter(),
-                    egui::Rect::from_center_size(icon_box.center(), vec2(18.0, 18.0)),
+                    egui::Rect::from_center_size(icon_box.center(), vec2(px(18.0), px(18.0))),
                     Icon::AlertTriangle,
                     p.rose,
                 );
-                ui.add_space(4.0);
+                ui.add_space(px(5.0));
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(title).strong().size(14.0).color(p.text_primary));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(subtitle).size(11.5).color(p.text_secondary));
+                    ui.label(
+                        RichText::new(title)
+                            .strong()
+                            .size(font_size::subheading())
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(px(3.0));
+                    ui.label(
+                        RichText::new(subtitle)
+                            .size(font_size::button())
+                            .color(p.text_secondary),
+                    );
                 });
             });
 
-            ui.add_space(10.0);
+            ui.add_space(px(12.0));
 
             Frame::NONE
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(px_i8(12)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add_enabled_ui(!chk_disabled, |ui| match &mut app.delete_modal {
@@ -107,31 +117,31 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     });
                 });
 
-            ui.add_space(12.0);
+            ui.add_space(px(14.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let confirm_btn = egui::Button::new(
                     RichText::new(t!("delete_confirm_btn").as_ref())
-                        .size(12.0)
+                        .size(font_size::button())
                         .strong()
                         .color(Color32::WHITE),
                 )
                 .fill(p.rose)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(76.0, 28.0));
+                .min_size(vec2(px(80.0), px(30.0)));
                 if ui.add(confirm_btn).clicked() {
                     confirm = true;
                 }
 
                 let cancel_btn = egui::Button::new(
                     RichText::new(t!("modal_cancel").as_ref())
-                        .size(12.0)
+                        .size(font_size::button())
                         .color(p.text_primary),
                 )
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(64.0, 28.0));
+                .min_size(vec2(px(70.0), px(30.0)));
                 if ui.add(cancel_btn).clicked() {
                     cancel = true;
                 }

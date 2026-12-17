@@ -11,6 +11,7 @@ use windm_platform::{pick_folder, play_completion_chime};
 
 use crate::app::WinDmApp;
 use crate::icons::{Icon, paint_icon};
+use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
     let p = app.palette();
@@ -19,587 +20,618 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
         .id_salt("settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            Frame::NONE.inner_margin(Margin::same(20)).show(ui, |ui| {
-                let max_w = 760.0_f32.min(ui.available_width());
-                let side_pad = ((ui.available_width() - max_w) * 0.5).max(0.0);
+            Frame::NONE
+                .inner_margin(Margin::symmetric(px_i8(24), px_i8(22)))
+                .show(ui, |ui| {
+                    let max_w = px(768.0).min(ui.available_width());
+                    let side_pad = ((ui.available_width() - max_w) * 0.5).max(0.0);
 
-                ui.horizontal(|ui| {
-                    ui.add_space(side_pad);
-                    ui.allocate_ui(vec2(max_w, 0.0), |ui| {
-                        ui.vertical(|ui| {
-                            // Page Header
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(side_pad);
+                        ui.allocate_ui(vec2(max_w, 0.0), |ui| {
+                            ui.vertical(|ui| {
+                                // Page Header
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(t!("settings_title").as_ref())
+                                                .heading()
+                                                .strong()
+                                                .color(p.text_primary),
+                                        );
+                                        ui.add_space(px(2.0));
+                                        ui.label(
+                                            RichText::new(t!("settings_subtitle").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                    });
+
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.button(t!("settings_back").as_ref()).clicked() {
+                                            app.current_view = NavView::Downloading;
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(px(10.0));
+                                ui.separator();
+                                ui.add_space(px(14.0));
+
+                                // Group 1: General, Language & Download Directory
+                                settings_card(ui, &p, Icon::FolderCog, &t!("settings_g1_title"), p.sky, |ui| {
+                                    // Language selector (hot-swaps i18n + Windows system fonts)
                                     ui.label(
-                                        RichText::new(t!("settings_title").as_ref())
-                                            .strong()
-                                            .size(16.0)
-                                            .color(p.text_primary),
-                                    );
-                                    ui.label(
-                                        RichText::new(t!("settings_subtitle").as_ref())
-                                            .size(11.5)
+                                        RichText::new(t!("settings_language").as_ref())
+                                            .size(font_size::small())
                                             .color(p.text_muted),
                                     );
-                                });
-
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button(t!("settings_back").as_ref()).clicked() {
-                                        app.current_view = NavView::Downloading;
+                                    let mut chosen_lang = app.settings.language;
+                                    ComboBox::from_id_salt("settings_lang_combo")
+                                        .selected_text(chosen_lang.native_name())
+                                        .width(px(240.0))
+                                        .show_ui(ui, |ui| {
+                                            for lang in Language::ALL {
+                                                ui.selectable_value(&mut chosen_lang, lang, lang.native_name());
+                                            }
+                                        });
+                                    if chosen_lang != app.settings.language {
+                                        app.set_language(ctx, chosen_lang);
                                     }
-                                });
-                            });
 
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.add_space(12.0);
+                                    ui.add_space(px(10.0));
 
-                            // Group 1: General, Language & Download Directory
-                            settings_card(ui, &p, Icon::FolderCog, &t!("settings_g1_title"), p.sky, |ui| {
-                                // Language selector (hot-swaps i18n + Windows system fonts)
-                                ui.label(
-                                    RichText::new(t!("settings_language").as_ref())
-                                        .size(11.0)
-                                        .color(p.text_muted),
-                                );
-                                let mut chosen_lang = app.settings.language;
-                                ComboBox::from_id_salt("settings_lang_combo")
-                                    .selected_text(chosen_lang.native_name())
-                                    .width(240.0)
-                                    .show_ui(ui, |ui| {
-                                        for lang in Language::ALL {
-                                            ui.selectable_value(&mut chosen_lang, lang, lang.native_name());
+                                    // Default download directory
+                                    ui.label(
+                                        RichText::new(t!("settings_download_dir").as_ref())
+                                            .size(font_size::small())
+                                            .color(p.text_muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut app.settings.download_dir)
+                                                    .desired_width((ui.available_width() - px(100.0)).max(px(180.0)))
+                                                    .font(egui::TextStyle::Monospace),
+                                            )
+                                            .changed()
+                                        {
+                                            app.refresh_default_dir_disk();
+                                            app.save_settings();
+                                        }
+                                        if ui.button(t!("modal_browse_dir").as_ref()).clicked()
+                                            && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
+                                        {
+                                            app.settings.download_dir = dir.clone();
+                                            app.refresh_default_dir_disk();
+                                            app.save_settings();
+                                            app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
                                         }
                                     });
-                                if chosen_lang != app.settings.language {
-                                    app.set_language(ctx, chosen_lang);
-                                }
-
-                                ui.add_space(8.0);
-
-                                // Default download directory
-                                ui.label(
-                                    RichText::new(t!("settings_download_dir").as_ref())
-                                        .size(11.0)
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}{} ({}:)",
+                                            t!("settings_disk_free_prefix"),
+                                            app.default_dir_disk.formatted_free,
+                                            app.default_dir_disk.drive_label
+                                        ))
+                                        .monospace()
+                                        .size(font_size::small())
                                         .color(p.text_muted),
-                                );
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .add(
-                                            TextEdit::singleline(&mut app.settings.download_dir)
-                                                .desired_width((ui.available_width() - 96.0).max(180.0))
-                                                .font(egui::TextStyle::Monospace),
-                                        )
-                                        .changed()
-                                    {
-                                        app.refresh_default_dir_disk();
+                                    );
+
+                                    ui.add_space(px(8.0));
+                                    ui.separator();
+                                    ui.add_space(px(8.0));
+
+                                    // Auto resume
+                                    if checkbox_row(
+                                        ui,
+                                        &p,
+                                        &mut app.settings.auto_resume,
+                                        t!("settings_auto_resume").as_ref(),
+                                        t!("settings_auto_resume_desc").as_ref(),
+                                        |_| {},
+                                    ) {
+                                        app.save_settings();
+                                        app.toasts.push(if app.settings.auto_resume {
+                                            t!("toast_auto_resume_on").into_owned()
+                                        } else {
+                                            t!("toast_auto_resume_off").into_owned()
+                                        });
+                                    }
+
+                                    ui.add_space(px(6.0));
+                                    ui.separator();
+                                    ui.add_space(px(6.0));
+
+                                    // Completion sound + test chime
+                                    if checkbox_row(
+                                        ui,
+                                        &p,
+                                        &mut app.settings.sound_notify,
+                                        t!("settings_sound_notify").as_ref(),
+                                        t!("settings_sound_notify_desc").as_ref(),
+                                        |ui| {
+                                            if ui.button(t!("settings_test_sound").as_ref()).clicked() {
+                                                play_completion_chime();
+                                                app.toasts.push(t!("toast_sound_played").as_ref());
+                                            }
+                                        },
+                                    ) {
                                         app.save_settings();
                                     }
-                                    if ui.button(t!("modal_browse_dir").as_ref()).clicked()
-                                        && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
-                                    {
-                                        app.settings.download_dir = dir.clone();
-                                        app.refresh_default_dir_disk();
-                                        app.save_settings();
-                                        app.toasts.push(format!("{}: {dir}", t!("toast_dir_changed")));
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}{} ({}:)",
-                                        t!("settings_disk_free_prefix"),
-                                        app.default_dir_disk.formatted_free,
-                                        app.default_dir_disk.drive_label
-                                    ))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(p.text_muted),
-                                );
 
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(4.0);
+                                    ui.add_space(px(6.0));
+                                    ui.separator();
+                                    ui.add_space(px(6.0));
 
-                                // Auto resume
-                                if checkbox_row(
-                                    ui,
-                                    &p,
-                                    &mut app.settings.auto_resume,
-                                    t!("settings_auto_resume").as_ref(),
-                                    t!("settings_auto_resume_desc").as_ref(),
-                                    |_| {},
-                                ) {
-                                    app.save_settings();
-                                    app.toasts.push(if app.settings.auto_resume {
-                                        t!("toast_auto_resume_on").into_owned()
-                                    } else {
-                                        t!("toast_auto_resume_off").into_owned()
-                                    });
-                                }
-
-                                ui.add_space(4.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-
-                                // Completion sound + test chime
-                                if checkbox_row(
-                                    ui,
-                                    &p,
-                                    &mut app.settings.sound_notify,
-                                    t!("settings_sound_notify").as_ref(),
-                                    t!("settings_sound_notify_desc").as_ref(),
-                                    |ui| {
-                                        if ui.button(t!("settings_test_sound").as_ref()).clicked() {
-                                            play_completion_chime();
-                                            app.toasts.push(t!("toast_sound_played").as_ref());
+                                    // Clipboard link monitoring
+                                    if checkbox_row(
+                                        ui,
+                                        &p,
+                                        &mut app.settings.clipboard_monitor,
+                                        t!("settings_clipboard_monitor").as_ref(),
+                                        t!("settings_clipboard_monitor_desc").as_ref(),
+                                        |_| {},
+                                    ) {
+                                        if app.settings.clipboard_monitor {
+                                            app.clipboard_watcher.reset_baseline();
                                         }
-                                    },
-                                ) {
-                                    app.save_settings();
-                                }
+                                        app.save_settings();
+                                        app.toasts.push(if app.settings.clipboard_monitor {
+                                            t!("toast_clipboard_on").into_owned()
+                                        } else {
+                                            t!("toast_clipboard_off").into_owned()
+                                        });
+                                    }
 
-                                ui.add_space(4.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-
-                                // Clipboard link monitoring
-                                if checkbox_row(
-                                    ui,
-                                    &p,
-                                    &mut app.settings.clipboard_monitor,
-                                    t!("settings_clipboard_monitor").as_ref(),
-                                    t!("settings_clipboard_monitor_desc").as_ref(),
-                                    |_| {},
-                                ) {
                                     if app.settings.clipboard_monitor {
-                                        app.clipboard_watcher.reset_baseline();
-                                    }
-                                    app.save_settings();
-                                    app.toasts.push(if app.settings.clipboard_monitor {
-                                        t!("toast_clipboard_on").into_owned()
-                                    } else {
-                                        t!("toast_clipboard_off").into_owned()
-                                    });
-                                }
+                                        ui.add_space(px(6.0));
+                                        egui::CollapsingHeader::new(
+                                            RichText::new(t!("settings_clipboard_filters").as_ref())
+                                                .size(font_size::button())
+                                                .color(p.text_secondary),
+                                        )
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            ui.add_space(px(6.0));
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(t!("settings_clipboard_file_types").as_ref())
+                                                        .size(font_size::small())
+                                                        .color(p.text_secondary),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if ui.small_button(t!("settings_restore_default").as_ref()).clicked() {
+                                                        app.settings.clipboard_file_types =
+                                                            default_clipboard_file_types();
+                                                        app.settings.clipboard_excluded_sites =
+                                                            default_clipboard_excluded_sites();
+                                                        app.save_settings();
+                                                        app.toasts.push(t!("toast_clipboard_reset").as_ref());
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(px(4.0));
+                                            if ui
+                                                .add(
+                                                    TextEdit::multiline(&mut app.settings.clipboard_file_types)
+                                                        .desired_rows(3)
+                                                        .desired_width(f32::INFINITY)
+                                                        .font(egui::TextStyle::Monospace),
+                                                )
+                                                .changed()
+                                            {
+                                                app.save_settings();
+                                            }
 
-                                if app.settings.clipboard_monitor {
-                                    ui.add_space(4.0);
-                                    egui::CollapsingHeader::new(
-                                        RichText::new(t!("settings_clipboard_filters").as_ref())
-                                            .size(11.5)
-                                            .color(p.text_secondary),
-                                    )
-                                    .default_open(false)
-                                    .show(ui, |ui| {
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
+                                            ui.add_space(px(8.0));
                                             ui.label(
-                                                RichText::new(t!("settings_clipboard_file_types").as_ref())
-                                                    .size(11.5)
+                                                RichText::new(t!("settings_clipboard_excluded_sites").as_ref())
+                                                    .size(font_size::small())
                                                     .color(p.text_secondary),
                                             );
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if ui.small_button(t!("settings_restore_default").as_ref()).clicked() {
-                                                    app.settings.clipboard_file_types =
-                                                        default_clipboard_file_types();
-                                                    app.settings.clipboard_excluded_sites =
-                                                        default_clipboard_excluded_sites();
-                                                    app.save_settings();
-                                                    app.toasts.push(t!("toast_clipboard_reset").as_ref());
+                                            ui.add_space(px(4.0));
+                                            if ui
+                                                .add(
+                                                    TextEdit::multiline(&mut app.settings.clipboard_excluded_sites)
+                                                        .desired_rows(3)
+                                                        .desired_width(f32::INFINITY)
+                                                        .font(egui::TextStyle::Monospace),
+                                                )
+                                                .changed()
+                                            {
+                                                app.save_settings();
+                                            }
+                                        });
+                                    }
+                                });
+
+                                ui.add_space(px(14.0));
+
+                                // Group 2: Queue, Threads & Speed Limits
+                                settings_card(ui, &p, Icon::Gauge, &t!("settings_g2_title"), p.violet, |ui| {
+                                    ui.columns(3, |cols| {
+                                        cols[0].label(
+                                            RichText::new(t!("settings_max_down").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        if cols[0]
+                                            .add(DragValue::new(&mut app.settings.max_down_tasks).range(1..=10))
+                                            .changed()
+                                        {
+                                            app.save_settings();
+                                            app.reconcile_queue();
+                                            app.toasts.push(format!(
+                                                "{}: {}",
+                                                t!("settings_max_down"),
+                                                app.settings.max_down_tasks
+                                            ));
+                                        }
+
+                                        cols[1].label(
+                                            RichText::new(t!("settings_max_up").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        if cols[1]
+                                            .add(DragValue::new(&mut app.settings.max_up_tasks).range(1..=10))
+                                            .changed()
+                                        {
+                                            app.save_settings();
+                                            app.toasts.push(format!(
+                                                "{}: {}",
+                                                t!("settings_max_up"),
+                                                app.settings.max_up_tasks
+                                            ));
+                                        }
+
+                                        cols[2].label(
+                                            RichText::new(t!("settings_default_threads").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        let prev_threads = app.settings.default_threads;
+                                        ComboBox::from_id_salt("settings_threads_combo")
+                                            .selected_text(format!(
+                                                "{} {}",
+                                                app.settings.default_threads,
+                                                t!("task_threads_unit")
+                                            ))
+                                            .width((cols[2].available_width() - px(8.0)).max(px(140.0)))
+                                            .show_ui(&mut cols[2], |ui| {
+                                                for &n in &AppSettings::THREAD_OPTIONS {
+                                                    let suffix = match n {
+                                                        1 => format!(" ({})", t!("settings_threads_strict")),
+                                                        8 => format!(" ({})", t!("settings_threads_recommended")),
+                                                        32 => format!(" ({})", t!("settings_threads_max")),
+                                                        _ => String::new(),
+                                                    };
+                                                    ui.selectable_value(
+                                                        &mut app.settings.default_threads,
+                                                        n,
+                                                        format!("{n} {}{suffix}", t!("task_threads_unit")),
+                                                    );
                                                 }
                                             });
-                                        });
-                                        ui.add_space(2.0);
-                                        if ui
-                                            .add(
-                                                TextEdit::multiline(&mut app.settings.clipboard_file_types)
-                                                    .desired_rows(3)
-                                                    .desired_width(f32::INFINITY)
-                                                    .font(egui::TextStyle::Monospace),
-                                            )
-                                            .changed()
-                                        {
+                                        if app.settings.default_threads != prev_threads {
                                             app.save_settings();
-                                        }
-
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(t!("settings_clipboard_excluded_sites").as_ref())
-                                                .size(11.5)
-                                                .color(p.text_secondary),
-                                        );
-                                        ui.add_space(2.0);
-                                        if ui
-                                            .add(
-                                                TextEdit::multiline(&mut app.settings.clipboard_excluded_sites)
-                                                    .desired_rows(3)
-                                                    .desired_width(f32::INFINITY)
-                                                    .font(egui::TextStyle::Monospace),
-                                            )
-                                            .changed()
-                                        {
-                                            app.save_settings();
-                                        }
-                                    });
-                                }
-                            });
-
-                            ui.add_space(12.0);
-
-                            // Group 2: Queue, Threads & Speed Limits
-                            settings_card(ui, &p, Icon::Gauge, &t!("settings_g2_title"), p.violet, |ui| {
-                                ui.columns(3, |cols| {
-                                    cols[0].label(
-                                        RichText::new(t!("settings_max_down").as_ref())
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    if cols[0]
-                                        .add(DragValue::new(&mut app.settings.max_down_tasks).range(1..=10))
-                                        .changed()
-                                    {
-                                        app.save_settings();
-                                        app.reconcile_queue();
-                                        app.toasts
-                                            .push(format!("{}: {}", t!("settings_max_down"), app.settings.max_down_tasks));
-                                    }
-
-                                    cols[1].label(
-                                        RichText::new(t!("settings_max_up").as_ref())
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    if cols[1]
-                                        .add(DragValue::new(&mut app.settings.max_up_tasks).range(1..=10))
-                                        .changed()
-                                    {
-                                        app.save_settings();
-                                        app.toasts
-                                            .push(format!("{}: {}", t!("settings_max_up"), app.settings.max_up_tasks));
-                                    }
-
-                                    cols[2].label(
-                                        RichText::new(t!("settings_default_threads").as_ref())
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    let prev_threads = app.settings.default_threads;
-                                    ComboBox::from_id_salt("settings_threads_combo")
-                                        .selected_text(format!("{} {}", app.settings.default_threads, t!("task_threads_unit")))
-                                        .show_ui(&mut cols[2], |ui| {
-                                            for &n in &AppSettings::THREAD_OPTIONS {
-                                                let suffix = match n {
-                                                    1 => format!(" ({})", t!("settings_threads_strict")),
-                                                    8 => format!(" ({})", t!("settings_threads_recommended")),
-                                                    32 => format!(" ({})", t!("settings_threads_max")),
-                                                    _ => String::new(),
-                                                };
-                                                ui.selectable_value(
-                                                    &mut app.settings.default_threads,
-                                                    n,
-                                                    format!("{n} {}{suffix}", t!("task_threads_unit")),
-                                                );
-                                            }
-                                        });
-                                    if app.settings.default_threads != prev_threads {
-                                        app.save_settings();
-                                        app.toasts
-                                            .push(format!("{}: {}", t!("settings_default_threads"), app.settings.default_threads));
-                                    }
-                                });
-
-                                ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-
-                                ui.columns(2, |cols| {
-                                    let mut limit_changed = false;
-                                    cols[0].horizontal(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.settings.down_limit_on,
-                                                RichText::new(t!("settings_down_limit").as_ref()).strong().size(12.0),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .changed()
-                                        {
-                                            limit_changed = true;
-                                        }
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{} MB/s", app.settings.down_limit_mb))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(p.sky),
-                                            );
-                                        });
-                                    });
-                                    cols[0].scope(|ui| {
-                                        style_slider(ui, &p, p.sky_btn);
-                                        if ui
-                                            .add_enabled(
-                                                app.settings.down_limit_on,
-                                                Slider::new(&mut app.settings.down_limit_mb, 5..=200)
-                                                    .step_by(5.0)
-                                                    .trailing_fill(true)
-                                                    .show_value(false),
-                                            )
-                                            .changed()
-                                        {
-                                            limit_changed = true;
+                                            app.toasts.push(format!(
+                                                "{}: {}",
+                                                t!("settings_default_threads"),
+                                                app.settings.default_threads
+                                            ));
                                         }
                                     });
 
-                                    cols[1].horizontal(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.settings.up_limit_on,
-                                                RichText::new(t!("settings_up_limit").as_ref()).strong().size(12.0),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .changed()
-                                        {
-                                            limit_changed = true;
-                                        }
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{} MB/s", app.settings.up_limit_mb))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(p.violet),
-                                            );
-                                        });
-                                    });
-                                    cols[1].scope(|ui| {
-                                        style_slider(ui, &p, p.violet);
-                                        if ui
-                                            .add_enabled(
-                                                app.settings.up_limit_on,
-                                                Slider::new(&mut app.settings.up_limit_mb, 1..=50)
-                                                    .step_by(1.0)
-                                                    .trailing_fill(true)
-                                                    .show_value(false),
-                                            )
-                                            .changed()
-                                        {
-                                            limit_changed = true;
-                                        }
-                                    });
-                                    if limit_changed {
-                                        app.save_settings();
-                                    }
-                                });
-                            });
+                                    ui.add_space(px(10.0));
+                                    ui.separator();
+                                    ui.add_space(px(8.0));
 
-                            ui.add_space(12.0);
-
-                            // Group 3: Network Proxy (5 modes)
-                            settings_card(ui, &p, Icon::GlobeLock, &t!("settings_g3_title"), p.teal, |ui| {
-                                let modes = [
-                                    (ProxyMode::None, t!("settings_proxy_none")),
-                                    (ProxyMode::System, t!("settings_proxy_system")),
-                                    (ProxyMode::Http, t!("settings_proxy_http")),
-                                    (ProxyMode::Ftp, t!("settings_proxy_ftp")),
-                                    (ProxyMode::Socks5, t!("settings_proxy_socks5")),
-                                ];
-                                ui.columns(5, |cols| {
-                                    for (idx, (mode, label)) in modes.iter().enumerate() {
-                                        let active = app.settings.proxy_mode == *mode;
-                                        let col_ui = &mut cols[idx];
-                                        let desired = vec2(col_ui.available_width(), 30.0);
-                                        let (rect, resp) = col_ui.allocate_exact_size(desired, Sense::click());
-                                        if col_ui.is_rect_visible(rect) {
-                                            let fill = if active {
-                                                p.alpha(p.sky_btn, 36)
-                                            } else if resp.hovered() {
-                                                p.bg_elevated
-                                            } else {
-                                                p.bg_card
-                                            };
-                                            let stroke = Stroke::new(
-                                                1.0,
-                                                if active { p.sky } else { p.border },
-                                            );
-                                            col_ui.painter().rect(
-                                                rect,
-                                                CornerRadius::same(8),
-                                                fill,
-                                                stroke,
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            col_ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                label.as_ref(),
-                                                egui::FontId::proportional(11.5),
-                                                if active { p.sky } else { p.text_secondary },
-                                            );
-                                        }
-                                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                            app.settings.proxy_mode = *mode;
-                                            app.save_settings();
-                                            app.toasts.push(format!("{}: {}", t!("settings_g3_title"), label.as_ref()));
-                                        }
-                                    }
-                                });
-
-                                if app.settings.proxy_mode.requires_custom_fields() {
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.settings.proxy_host)
-                                                .desired_width(260.0)
-                                                .font(egui::TextStyle::Monospace)
-                                                .hint_text(t!("settings_proxy_host").as_ref()),
-                                        );
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.settings.proxy_port)
-                                                .desired_width(110.0)
-                                                .font(egui::TextStyle::Monospace)
-                                                .hint_text(t!("settings_proxy_port").as_ref()),
-                                        );
-                                        let test_btn = egui::Button::new(
-                                            RichText::new(t!("settings_proxy_test").as_ref())
-                                                .size(11.5)
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(p.teal)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(7));
-                                        if ui.add(test_btn).clicked() {
-                                            app.save_settings();
-                                            app.runtime.test_proxy(&app.settings);
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.settings.proxy_user)
-                                                .desired_width(240.0)
-                                                .hint_text(t!("settings_proxy_user").as_ref()),
-                                        );
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.settings.proxy_pass)
-                                                .password(true)
-                                                .desired_width(240.0)
-                                                .hint_text(t!("settings_proxy_pass").as_ref()),
-                                        );
-                                    });
-                                }
-                            });
-
-                            ui.add_space(12.0);
-
-                            // Group 4: Render Backend (Read-only) & Disk I/O
-                            settings_card(ui, &p, Icon::Cpu, &t!("settings_g4_title"), p.emerald, |ui| {
-                                Frame::NONE
-                                    .fill(p.bg_card)
-                                    .stroke(Stroke::new(1.0, p.border))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::same(10))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(t!("settings_render_title").as_ref())
+                                    ui.columns(2, |cols| {
+                                        let mut limit_changed = false;
+                                        cols[0].horizontal(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut app.settings.down_limit_on,
+                                                    RichText::new(t!("settings_down_limit").as_ref())
                                                         .strong()
-                                                        .size(12.0)
-                                                        .color(p.text_primary),
-                                                );
-                                                ui.label(
-                                                    RichText::new(t!("settings_render_desc").as_ref())
-                                                        .size(10.5)
-                                                        .color(p.text_muted),
-                                                );
-                                            });
+                                                        .size(font_size::body()),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .changed()
+                                            {
+                                                limit_changed = true;
+                                            }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let badge_col = if app.backend_info.is_gpu { p.emerald } else { p.amber };
-                                                Frame::NONE
-                                                    .fill(p.alpha(badge_col, 32))
-                                                    .stroke(Stroke::new(1.0, p.alpha(badge_col, 90)))
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .inner_margin(Margin::symmetric(8, 4))
-                                                    .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            let (dot, _) =
-                                                                ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                                                            ui.painter().circle_filled(dot.center(), 3.0, badge_col);
-                                                            ui.label(
-                                                                RichText::new(&app.backend_info.detail_label)
-                                                                    .monospace()
-                                                                    .size(10.5)
-                                                                    .color(badge_col),
-                                                            );
-                                                        });
-                                                    });
+                                                ui.label(
+                                                    RichText::new(format!("{} MB/s", app.settings.down_limit_mb))
+                                                        .monospace()
+                                                        .size(font_size::monospace())
+                                                        .color(p.sky),
+                                                );
                                             });
                                         });
-                                    });
-
-                                ui.add_space(8.0);
-                                ui.columns(2, |cols| {
-                                    cols[0].label(
-                                        RichText::new(t!("settings_write_cache").as_ref())
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    let prev_cache = app.settings.write_cache_mb;
-                                    ComboBox::from_id_salt("settings_write_cache_combo")
-                                        .selected_text(format!("{} MB", app.settings.write_cache_mb))
-                                        .width(240.0)
-                                        .show_ui(&mut cols[0], |ui| {
-                                            for &mb in &AppSettings::WRITE_CACHE_OPTIONS {
-                                                let label = match mb {
-                                                    16 => t!("settings_cache_16").into_owned(),
-                                                    64 => t!("settings_cache_64").into_owned(),
-                                                    128 => t!("settings_cache_128").into_owned(),
-                                                    _ => format!("{mb} MB"),
-                                                };
-                                                ui.selectable_value(&mut app.settings.write_cache_mb, mb, label);
+                                        cols[0].scope(|ui| {
+                                            style_slider(ui, &p, p.sky_btn);
+                                            ui.spacing_mut().slider_width =
+                                                (ui.available_width() - px(10.0)).max(px(120.0));
+                                            if ui
+                                                .add_enabled(
+                                                    app.settings.down_limit_on,
+                                                    Slider::new(&mut app.settings.down_limit_mb, 5..=200)
+                                                        .step_by(5.0)
+                                                        .trailing_fill(true)
+                                                        .show_value(false),
+                                                )
+                                                .changed()
+                                            {
+                                                limit_changed = true;
                                             }
                                         });
-                                    if app.settings.write_cache_mb != prev_cache {
-                                        app.save_settings();
-                                        app.toasts
-                                            .push(format!("{}: {} MB", t!("settings_write_cache"), app.settings.write_cache_mb));
-                                    }
 
-                                    cols[1].label(
-                                        RichText::new(t!("settings_prealloc").as_ref())
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    let prev_prealloc = app.settings.prealloc_mode;
-                                    let cur_text = match app.settings.prealloc_mode {
-                                        PreallocMode::Sparse => t!("settings_prealloc_sparse"),
-                                        PreallocMode::Full => t!("settings_prealloc_full"),
-                                    };
-                                    ComboBox::from_id_salt("settings_prealloc_combo")
-                                        .selected_text(cur_text.as_ref())
-                                        .width(240.0)
-                                        .show_ui(&mut cols[1], |ui| {
-                                            ui.selectable_value(
-                                                &mut app.settings.prealloc_mode,
-                                                PreallocMode::Sparse,
-                                                t!("settings_prealloc_sparse").as_ref(),
+                                        cols[1].horizontal(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut app.settings.up_limit_on,
+                                                    RichText::new(t!("settings_up_limit").as_ref())
+                                                        .strong()
+                                                        .size(font_size::body()),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .changed()
+                                            {
+                                                limit_changed = true;
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{} MB/s", app.settings.up_limit_mb))
+                                                        .monospace()
+                                                        .size(font_size::monospace())
+                                                        .color(p.violet),
+                                                );
+                                            });
+                                        });
+                                        cols[1].scope(|ui| {
+                                            style_slider(ui, &p, p.violet);
+                                            ui.spacing_mut().slider_width =
+                                                (ui.available_width() - px(10.0)).max(px(120.0));
+                                            if ui
+                                                .add_enabled(
+                                                    app.settings.up_limit_on,
+                                                    Slider::new(&mut app.settings.up_limit_mb, 1..=50)
+                                                        .step_by(1.0)
+                                                        .trailing_fill(true)
+                                                        .show_value(false),
+                                                )
+                                                .changed()
+                                            {
+                                                limit_changed = true;
+                                            }
+                                        });
+                                        if limit_changed {
+                                            app.save_settings();
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(px(14.0));
+
+                                // Group 3: Network Proxy (5 modes)
+                                settings_card(ui, &p, Icon::GlobeLock, &t!("settings_g3_title"), p.teal, |ui| {
+                                    let modes = [
+                                        (ProxyMode::None, t!("settings_proxy_none")),
+                                        (ProxyMode::System, t!("settings_proxy_system")),
+                                        (ProxyMode::Http, t!("settings_proxy_http")),
+                                        (ProxyMode::Ftp, t!("settings_proxy_ftp")),
+                                        (ProxyMode::Socks5, t!("settings_proxy_socks5")),
+                                    ];
+                                    ui.columns(5, |cols| {
+                                        for (idx, (mode, label)) in modes.iter().enumerate() {
+                                            let active = app.settings.proxy_mode == *mode;
+                                            let col_ui = &mut cols[idx];
+                                            let desired = vec2(col_ui.available_width(), px(32.0));
+                                            let (rect, resp) = col_ui.allocate_exact_size(desired, Sense::click());
+                                            if col_ui.is_rect_visible(rect) {
+                                                let fill = if active {
+                                                    p.alpha(p.sky_btn, 36)
+                                                } else if resp.hovered() {
+                                                    p.bg_elevated
+                                                } else {
+                                                    p.bg_card
+                                                };
+                                                let stroke = Stroke::new(
+                                                    1.0,
+                                                    if active { p.sky } else { p.border },
+                                                );
+                                                col_ui.painter().rect(
+                                                    rect,
+                                                    CornerRadius::same(8),
+                                                    fill,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                col_ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    label.as_ref(),
+                                                    egui::FontId::proportional(font_size::button()),
+                                                    if active { p.sky } else { p.text_secondary },
+                                                );
+                                            }
+                                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                                app.settings.proxy_mode = *mode;
+                                                app.save_settings();
+                                                app.toasts.push(format!("{}: {}", t!("settings_g3_title"), label.as_ref()));
+                                            }
+                                        }
+                                    });
+
+                                    if app.settings.proxy_mode.requires_custom_fields() {
+                                        ui.add_space(px(10.0));
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                TextEdit::singleline(&mut app.settings.proxy_host)
+                                                    .desired_width(px(260.0))
+                                                    .font(egui::TextStyle::Monospace)
+                                                    .hint_text(t!("settings_proxy_host").as_ref()),
                                             );
-                                            ui.selectable_value(
-                                                &mut app.settings.prealloc_mode,
-                                                PreallocMode::Full,
-                                                t!("settings_prealloc_full").as_ref(),
+                                            ui.add(
+                                                TextEdit::singleline(&mut app.settings.proxy_port)
+                                                    .desired_width(px(110.0))
+                                                    .font(egui::TextStyle::Monospace)
+                                                    .hint_text(t!("settings_proxy_port").as_ref()),
+                                            );
+                                            let test_btn = egui::Button::new(
+                                                RichText::new(t!("settings_proxy_test").as_ref())
+                                                    .size(font_size::button())
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(p.teal)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(7));
+                                            if ui.add(test_btn).clicked() {
+                                                app.save_settings();
+                                                app.runtime.test_proxy(&app.settings);
+                                            }
+                                        });
+                                        ui.add_space(px(6.0));
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                TextEdit::singleline(&mut app.settings.proxy_user)
+                                                    .desired_width(px(240.0))
+                                                    .hint_text(t!("settings_proxy_user").as_ref()),
+                                            );
+                                            ui.add(
+                                                TextEdit::singleline(&mut app.settings.proxy_pass)
+                                                    .password(true)
+                                                    .desired_width(px(240.0))
+                                                    .hint_text(t!("settings_proxy_pass").as_ref()),
                                             );
                                         });
-                                    if app.settings.prealloc_mode != prev_prealloc {
-                                        app.save_settings();
-                                        app.toasts.push(t!("toast_prealloc_updated").as_ref());
                                     }
+                                });
+
+                                ui.add_space(px(14.0));
+
+                                // Group 4: Render Backend (Read-only) & Disk I/O
+                                settings_card(ui, &p, Icon::Cpu, &t!("settings_g4_title"), p.emerald, |ui| {
+                                    Frame::NONE
+                                        .fill(p.bg_card)
+                                        .stroke(Stroke::new(1.0, p.border))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(px_i8(12)))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new(t!("settings_render_title").as_ref())
+                                                            .strong()
+                                                            .size(font_size::body())
+                                                            .color(p.text_primary),
+                                                    );
+                                                    ui.add_space(px(2.0));
+                                                    ui.label(
+                                                        RichText::new(t!("settings_render_desc").as_ref())
+                                                            .size(font_size::small())
+                                                            .color(p.text_muted),
+                                                    );
+                                                });
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let badge_col = if app.backend_info.is_gpu { p.emerald } else { p.amber };
+                                                    Frame::NONE
+                                                        .fill(p.alpha(badge_col, 32))
+                                                        .stroke(Stroke::new(1.0, p.alpha(badge_col, 90)))
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .inner_margin(Margin::symmetric(px_i8(9), px_i8(4)))
+                                                        .show(ui, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                let (dot, _) = ui.allocate_exact_size(
+                                                                    vec2(px(6.5), px(6.5)),
+                                                                    Sense::hover(),
+                                                                );
+                                                                ui.painter().circle_filled(dot.center(), px(3.2), badge_col);
+                                                                ui.label(
+                                                                    RichText::new(&app.backend_info.detail_label)
+                                                                        .monospace()
+                                                                        .size(font_size::small())
+                                                                        .color(badge_col),
+                                                                );
+                                                            });
+                                                        });
+                                                });
+                                            });
+                                        });
+
+                                    ui.add_space(px(10.0));
+                                    ui.columns(2, |cols| {
+                                        cols[0].label(
+                                            RichText::new(t!("settings_write_cache").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        let prev_cache = app.settings.write_cache_mb;
+                                        ComboBox::from_id_salt("settings_write_cache_combo")
+                                            .selected_text(format!("{} MB", app.settings.write_cache_mb))
+                                            .width((cols[0].available_width() - px(10.0)).max(px(200.0)))
+                                            .show_ui(&mut cols[0], |ui| {
+                                                for &mb in &AppSettings::WRITE_CACHE_OPTIONS {
+                                                    let label = match mb {
+                                                        16 => t!("settings_cache_16").into_owned(),
+                                                        64 => t!("settings_cache_64").into_owned(),
+                                                        128 => t!("settings_cache_128").into_owned(),
+                                                        _ => format!("{mb} MB"),
+                                                    };
+                                                    ui.selectable_value(&mut app.settings.write_cache_mb, mb, label);
+                                                }
+                                            });
+                                        if app.settings.write_cache_mb != prev_cache {
+                                            app.save_settings();
+                                            app.toasts.push(format!(
+                                                "{}: {} MB",
+                                                t!("settings_write_cache"),
+                                                app.settings.write_cache_mb
+                                            ));
+                                        }
+
+                                        cols[1].label(
+                                            RichText::new(t!("settings_prealloc").as_ref())
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        let prev_prealloc = app.settings.prealloc_mode;
+                                        let cur_text = match app.settings.prealloc_mode {
+                                            PreallocMode::Sparse => t!("settings_prealloc_sparse"),
+                                            PreallocMode::Full => t!("settings_prealloc_full"),
+                                        };
+                                        ComboBox::from_id_salt("settings_prealloc_combo")
+                                            .selected_text(cur_text.as_ref())
+                                            .width((cols[1].available_width() - px(10.0)).max(px(200.0)))
+                                            .show_ui(&mut cols[1], |ui| {
+                                                ui.selectable_value(
+                                                    &mut app.settings.prealloc_mode,
+                                                    PreallocMode::Sparse,
+                                                    t!("settings_prealloc_sparse").as_ref(),
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.settings.prealloc_mode,
+                                                    PreallocMode::Full,
+                                                    t!("settings_prealloc_full").as_ref(),
+                                                );
+                                            });
+                                        if app.settings.prealloc_mode != prev_prealloc {
+                                            app.save_settings();
+                                            app.toasts.push(t!("toast_prealloc_updated").as_ref());
+                                        }
+                                    });
                                 });
                             });
                         });
                     });
                 });
-            });
         });
 }
 
@@ -613,31 +645,39 @@ fn checkbox_row(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        if ui
-            .checkbox(value, "")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .changed()
-        {
-            changed = true;
-        }
-        let text_resp = ui
-            .vertical(|ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(title).strong().size(12.0).color(p.text_primary))
-                        .selectable(false),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(desc).size(10.5).color(p.text_muted))
-                        .selectable(false),
-                );
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if text_resp.clicked() {
-            *value = !*value;
-            changed = true;
-        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = px(2.0);
+            // Row 1: Checkbox + Title strictly on the same horizontal centerline
+            if ui
+                .checkbox(
+                    value,
+                    RichText::new(title)
+                        .strong()
+                        .size(font_size::body())
+                        .color(p.text_primary),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .changed()
+            {
+                changed = true;
+            }
+            // Row 2: Description indented neatly beneath the title text
+            let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                let desc_resp = ui
+                    .add(
+                        egui::Label::new(RichText::new(desc).size(font_size::small()).color(p.text_muted))
+                            .selectable(false)
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if desc_resp.clicked() {
+                    *value = !*value;
+                    changed = true;
+                }
+            });
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_ui);
     });
     changed
@@ -667,15 +707,20 @@ fn settings_card(
         .fill(p.bg_panel)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::same(px_i8(18)))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let (icon_r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                let (icon_r, _) = ui.allocate_exact_size(vec2(px(16.0), px(16.0)), Sense::hover());
                 paint_icon(ui.painter(), icon_r, icon, accent);
-                ui.label(RichText::new(title).strong().size(13.0).color(p.text_primary));
+                ui.label(
+                    RichText::new(title)
+                        .strong()
+                        .size(font_size::subheading())
+                        .color(p.text_primary),
+                );
             });
-            ui.add_space(10.0);
+            ui.add_space(px(12.0));
             add_contents(ui);
         });
 }

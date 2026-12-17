@@ -11,6 +11,7 @@ use windm_platform::pick_folder;
 
 use crate::app::{NewTaskModalTab, WinDmApp};
 use crate::icons::{Icon, icon_button, paint_icon};
+use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     let p = app.palette();
@@ -36,32 +37,32 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(560.0, 0.0))
+        .fixed_size(vec2(px(580.0), 0.0))
         .order(Order::Foreground)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(16)),
+                .inner_margin(Margin::same(px_i8(18))),
         )
         .show(ctx, |ui| {
             // Header row: DownloadCloud Icon + Title + Single/Batch Tabs + Close
             ui.horizontal(|ui| {
-                let (cloud_r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                let (cloud_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(18.0)), Sense::hover());
                 paint_icon(ui.painter(), cloud_r, Icon::DownloadCloud, p.sky);
                 ui.label(
                     RichText::new(t!("modal_new_title").as_ref())
                         .strong()
-                        .size(14.5)
+                        .size(font_size::subheading())
                         .color(p.text_primary),
                 );
-                ui.add_space(10.0);
+                ui.add_space(px(10.0));
 
                 Frame::NONE
                     .fill(p.bg_card)
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(2))
+                    .inner_margin(Margin::same(px_i8(3)))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (tab, key) in [
@@ -71,7 +72,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                 let active = app.new_task_modal.tab == tab;
                                 let btn = egui::Button::new(
                                     RichText::new(t!(key).as_ref())
-                                        .size(11.5)
+                                        .size(font_size::button())
                                         .color(if active { p.sky } else { p.text_muted }),
                                 )
                                 .fill(if active { p.bg_panel } else { Color32::TRANSPARENT })
@@ -88,7 +89,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     if icon_button(
                         ui,
                         Icon::X,
-                        vec2(24.0, 24.0),
+                        vec2(px(26.0), px(26.0)),
                         p.text_muted,
                         p.text_primary,
                         Color32::TRANSPARENT,
@@ -102,9 +103,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 });
             });
 
-            ui.add_space(8.0);
+            ui.add_space(px(8.0));
             ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(px(10.0));
 
             // Tab body
             let batch_urls = if app.new_task_modal.tab == NewTaskModalTab::Batch {
@@ -134,26 +135,26 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(t!("modal_url_label").as_ref())
-                                .size(11.5)
+                                .size(font_size::small())
                                 .color(p.text_secondary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             Frame::NONE
                                 .fill(p.bg_elevated)
                                 .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(6, 2))
+                                .inner_margin(Margin::symmetric(px_i8(7), px_i8(2)))
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(badge_text)
                                             .monospace()
-                                            .size(10.0)
+                                            .size(font_size::badge())
                                             .color(p.text_secondary),
                                     );
                                 });
                         });
                     });
 
-                    ui.add_space(4.0);
+                    ui.add_space(px(5.0));
                     let default_hint = t!("modal_url_placeholder").into_owned();
                     let url_hint = app
                         .new_task_modal
@@ -168,9 +169,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             .hint_text(url_hint),
                     );
 
-                    ui.add_space(4.0);
+                    ui.add_space(px(5.0));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(t!("modal_samples").as_ref()).size(11.0).color(p.text_muted));
+                        ui.label(
+                            RichText::new(t!("modal_samples").as_ref())
+                                .size(font_size::small())
+                                .color(p.text_muted),
+                        );
                         if sample_chip(ui, &p, &t!("modal_sample_http"), p.sky) {
                             app.new_task_modal.url_placeholder = Some(
                                 "https://releases.rust-lang.org/2026/rust-1.100.1-x86_64-pc-windows-msvc.msi"
@@ -193,10 +198,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 NewTaskModalTab::Batch => {
                     ui.label(
                         RichText::new(t!("modal_batch_hint").as_ref())
-                            .size(11.0)
+                            .size(font_size::small())
                             .color(p.text_muted),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(px(7.0));
 
                     let batch_hint = app
                         .new_task_modal
@@ -207,12 +212,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(t!("modal_batch_addr").as_ref())
-                                .size(11.5)
+                                .size(font_size::small())
                                 .color(p.text_secondary),
                         );
                         ui.add(
                             TextEdit::singleline(&mut app.new_task_modal.batch.template)
-                                .desired_width(390.0)
+                                .desired_width(px(370.0))
                                 .font(egui::TextStyle::Monospace)
                                 .hint_text(batch_hint),
                         );
@@ -235,21 +240,21 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         }
                     });
 
-                    ui.add_space(6.0);
+                    ui.add_space(px(7.0));
 
                     // GroupBox: Replace wildcard (*) with
                     Frame::NONE
                         .fill(p.bg_card)
                         .stroke(Stroke::new(1.0, p.border))
                         .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
+                        .inner_margin(Margin::same(px_i8(12)))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(t!("modal_batch_replace_title").as_ref())
                                         .strong()
-                                        .size(11.5)
+                                        .size(font_size::button())
                                         .color(p.text_primary),
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -261,7 +266,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                             t!("modal_batch_count_suffix")
                                         ))
                                         .monospace()
-                                        .size(11.0)
+                                        .size(font_size::small())
                                         .color(p.sky),
                                     );
                                 });
@@ -357,62 +362,67 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
                                 preview_line(ui, &p, &t!("modal_preview_first"), &first);
                                 preview_line(ui, &p, &t!("modal_preview_second"), &second);
-                                ui.label(RichText::new("   ...").monospace().size(10.5).color(p.text_muted));
+                                ui.label(
+                                    RichText::new("   ...")
+                                        .monospace()
+                                        .size(font_size::small())
+                                        .color(p.text_muted),
+                                );
                                 preview_line(ui, &p, &t!("modal_preview_last"), &last);
                             }
                         });
                 }
             }
 
-            ui.add_space(10.0);
+            ui.add_space(px(10.0));
 
             // Shared GroupBox: Authorization
             Frame::NONE
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(px_i8(12)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.add_space(4.0);
+                    ui.add_space(px(5.0));
                     ui.add_enabled_ui(app.new_task_modal.use_auth, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(t!("modal_auth_user").as_ref())
-                                    .size(11.0)
+                                    .size(font_size::small())
                                     .color(p.text_muted),
                             );
                             ui.add(
                                 TextEdit::singleline(&mut app.new_task_modal.auth_user)
-                                    .desired_width(180.0)
+                                    .desired_width(px(180.0))
                                     .hint_text(t!("modal_auth_user_hint").as_ref()),
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(px(10.0));
                             ui.label(
                                 RichText::new(t!("modal_auth_pass").as_ref())
-                                    .size(11.0)
+                                    .size(font_size::small())
                                     .color(p.text_muted),
                             );
                             ui.add(
                                 TextEdit::singleline(&mut app.new_task_modal.auth_pass)
                                     .password(true)
-                                    .desired_width(180.0)
+                                    .desired_width(px(180.0))
                                     .hint_text("••••••••"),
                             );
                         });
                     });
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(px(10.0));
 
             // Shared Save Directory + Browse + Live Disk Free Space
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(t!("modal_save_dir").as_ref())
                         .strong()
-                        .size(11.5)
+                        .size(font_size::small())
                         .color(p.text_secondary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -424,17 +434,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             app.new_task_modal.save_dir_disk.drive_label
                         ))
                         .monospace()
-                        .size(11.0)
+                        .size(font_size::small())
                         .color(p.emerald),
                     );
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(px(5.0));
             ui.horizontal(|ui| {
                 if ui
                     .add(
                         TextEdit::singleline(&mut app.new_task_modal.save_dir)
-                            .desired_width(430.0)
+                            .desired_width((ui.available_width() - px(100.0)).max(px(220.0)))
                             .font(egui::TextStyle::Monospace),
                     )
                     .changed()
@@ -449,31 +459,33 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
             });
 
+            ui.add_space(px(12.0));
+
             // Footer buttons
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ok_btn = egui::Button::new(
                     RichText::new(t!("modal_confirm").as_ref())
-                        .size(12.0)
+                        .size(font_size::button())
                         .strong()
                         .color(Color32::WHITE),
                 )
                 .fill(p.sky_btn)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(72.0, 28.0));
+                .min_size(vec2(px(80.0), px(30.0)));
                 if ui.add(ok_btn).clicked() {
                     confirm_requested = true;
                 }
 
                 let cancel_btn = egui::Button::new(
                     RichText::new(t!("modal_cancel").as_ref())
-                        .size(12.0)
+                        .size(font_size::button())
                         .color(p.text_primary),
                 )
                 .fill(p.bg_card)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(64.0, 28.0));
+                .min_size(vec2(px(70.0), px(30.0)));
                 if ui.add(cancel_btn).clicked() {
                     close_requested = true;
                 }
@@ -565,7 +577,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 }
 
 fn sample_chip(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, color: Color32) -> bool {
-    let btn = egui::Button::new(RichText::new(label).size(10.5).color(color))
+    let btn = egui::Button::new(RichText::new(label).size(font_size::small()).color(color))
         .fill(p.alpha(color, 28))
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(5));
@@ -574,21 +586,21 @@ fn sample_chip(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, color:
 
 fn preview_line(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.allocate_ui(vec2(78.0, 0.0), |ui| {
-            ui.label(RichText::new(label).size(10.5).color(p.text_muted));
+        ui.allocate_ui(vec2(px(80.0), 0.0), |ui| {
+            ui.label(RichText::new(label).size(font_size::small()).color(p.text_muted));
         });
         Frame::NONE
             .fill(p.bg_card)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(5))
-            .inner_margin(Margin::symmetric(8, 3))
+            .inner_margin(Margin::symmetric(px_i8(8), px_i8(3)))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
                     egui::Label::new(
                         RichText::new(value)
                             .monospace()
-                            .size(10.5)
+                            .size(font_size::small())
                             .color(p.text_secondary),
                     )
                     .truncate(),

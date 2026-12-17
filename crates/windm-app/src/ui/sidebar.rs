@@ -4,22 +4,23 @@ use windm_core::{NavView, TaskStatus};
 
 use crate::app::WinDmApp;
 use crate::icons::{Icon, paint_icon};
-
-const SIDEBAR_WIDTH: f32 = 192.0;
+use crate::theme::{font_size, layout, px, px_i8};
 
 pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
     let p = app.palette();
+    let pad_x = px_i8(10);
+    let pad_y = px_i8(12);
     let panel_resp = egui::Panel::left("docked_sidebar")
-        .exact_size(SIDEBAR_WIDTH)
+        .exact_size(layout::sidebar_width())
         .resizable(false)
         .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .inner_margin(Margin::same(10)),
+                .inner_margin(Margin::symmetric(pad_x, pad_y)),
         )
         .show(ui, |ui| {
-            render_sidebar_contents(app, ui, false);
+            render_sidebar_contents(app, ui, false, pad_x as f32);
         });
 
     let r = panel_resp.response.rect;
@@ -29,13 +30,15 @@ pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
     );
 }
 
-/// Floating overlay drawer for narrow windows (787px–1023px): covers the right content area
+/// Floating overlay drawer for narrow windows (<1024px): covers the right content area
 /// with a semi-transparent backdrop without changing the content area's layout width.
 pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     let p = app.palette();
+    let pad_x = px_i8(10);
+    let pad_y = px_i8(12);
     let content_rect = egui::Rect::from_min_max(
-        pos2(screen.left(), screen.top() + 48.0),
-        pos2(screen.right(), screen.bottom() - 28.0),
+        pos2(screen.left(), screen.top() + layout::topbar_height()),
+        pos2(screen.right(), screen.bottom() - layout::statusbar_height()),
     );
 
     // Semi-transparent backdrop
@@ -53,8 +56,8 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
         });
 
     // Floating drawer panel
-    let inner_w = SIDEBAR_WIDTH - 20.0;
-    let inner_h = (content_rect.height() - 20.0).max(100.0);
+    let inner_w = layout::sidebar_width() - (pad_x as f32 * 2.0);
+    let inner_h = (content_rect.height() - (pad_y as f32 * 2.0)).max(100.0);
     let drawer_resp = Area::new(Id::unique("sidebar_overlay_drawer"))
         .order(Order::Foreground)
         .fixed_pos(content_rect.min)
@@ -62,12 +65,12 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(p.bg_panel)
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::symmetric(pad_x, pad_y))
                 .show(ui, |ui| {
                     ui.allocate_ui(vec2(inner_w, inner_h), |ui| {
                         ui.set_min_size(vec2(inner_w, inner_h));
                         ui.set_max_size(vec2(inner_w, inner_h));
-                        render_sidebar_contents(app, ui, true);
+                        render_sidebar_contents(app, ui, true, pad_x as f32);
                     });
                 });
         });
@@ -79,7 +82,7 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
     );
 }
 
-fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool) {
+fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool, pad_x: f32) {
     let p = app.palette();
     let dl_count = app
         .tasks
@@ -93,14 +96,17 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool)
         .count();
 
     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(t!("sidebar_task_views").as_ref())
-                .size(10.5)
-                .strong()
-                .color(p.text_muted),
-        );
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = px(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(px(6.0));
+            ui.label(
+                RichText::new(t!("sidebar_task_views").as_ref())
+                    .size(font_size::badge())
+                    .strong()
+                    .color(p.text_muted),
+            );
+        });
+        ui.add_space(px(4.0));
 
         if nav_item(
             ui,
@@ -131,16 +137,19 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool)
         }
 
         // Push bottom section to bottom
-        let remain = (ui.available_height() - 68.0).max(8.0);
+        let remain = (ui.available_height() - px(74.0)).max(8.0);
         ui.add_space(remain);
 
         // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
         let (sep_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().line_segment(
-            [pos2(sep_r.left() - 10.0, sep_r.center().y), pos2(sep_r.right() + 10.0, sep_r.center().y)],
+            [
+                pos2(sep_r.left() - pad_x, sep_r.center().y),
+                pos2(sep_r.right() + pad_x, sep_r.center().y),
+            ],
             Stroke::new(1.0, p.border),
         );
-        ui.add_space(6.0);
+        ui.add_space(px(6.0));
 
         if nav_item(
             ui,
@@ -156,19 +165,21 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool)
             }
         }
 
-        ui.add_space(4.0);
+        ui.add_space(px(4.0));
         ui.horizontal(|ui| {
+            ui.add_space(px(6.0));
             ui.label(
                 RichText::new(format!("{}:\\ {}", app.default_dir_disk.drive_label, t!("sidebar_free_space")))
                     .monospace()
-                    .size(10.5)
+                    .size(font_size::badge())
                     .color(p.text_muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(px(4.0));
                 ui.label(
                     RichText::new(&app.default_dir_disk.formatted_free)
                         .monospace()
-                        .size(10.5)
+                        .size(font_size::badge())
                         .color(p.text_secondary),
                 );
             });
@@ -185,7 +196,7 @@ fn nav_item(
     active: bool,
 ) -> bool {
     let p = app.palette();
-    let desired = vec2(ui.available_width(), 32.0);
+    let desired = vec2(ui.available_width(), px(34.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -202,24 +213,24 @@ fn nav_item(
 
         let fg = if active { p.sky } else { p.text_secondary };
         let icon_rect = egui::Rect::from_center_size(
-            pos2(rect.left() + 18.0, rect.center().y),
-            vec2(14.0, 14.0),
+            pos2(rect.left() + px(18.0), rect.center().y),
+            vec2(px(14.5), px(14.5)),
         );
         paint_icon(ui.painter(), icon_rect, icon, fg);
 
         ui.painter().text(
-            pos2(rect.left() + 32.0, rect.center().y),
+            pos2(rect.left() + px(33.0), rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(12.5),
+            egui::FontId::proportional(font_size::body()),
             if active { p.sky } else { p.text_primary },
         );
 
         if let Some(n) = count {
             let badge_text = n.to_string();
             let badge_rect = egui::Rect::from_center_size(
-                pos2(rect.right() - 20.0, rect.center().y),
-                vec2(26.0, 18.0),
+                pos2(rect.right() - px(20.0), rect.center().y),
+                vec2(px(26.0), px(20.0)),
             );
             ui.painter().rect_filled(
                 badge_rect,
@@ -230,13 +241,13 @@ fn nav_item(
                 badge_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 badge_text,
-                egui::FontId::monospace(10.5),
+                egui::FontId::monospace(font_size::badge()),
                 if active { p.sky } else { p.text_secondary },
             );
         } else {
             let chev_rect = egui::Rect::from_center_size(
-                pos2(rect.right() - 14.0, rect.center().y),
-                vec2(12.0, 12.0),
+                pos2(rect.right() - px(14.0), rect.center().y),
+                vec2(px(13.0), px(13.0)),
             );
             paint_icon(ui.painter(), chev_rect, Icon::ChevronRight, p.text_muted);
         }

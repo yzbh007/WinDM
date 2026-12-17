@@ -11,6 +11,7 @@ use windm_platform::open_in_explorer;
 use crate::app::{DeleteConfirmState, WinDmApp};
 use crate::i18n::localize_error_message;
 use crate::icons::{Icon, icon_button, paint_icon};
+use crate::theme::{font_size, layout, px, px_i8};
 use crate::ui::inspector;
 
 enum RowAction {
@@ -41,10 +42,10 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     };
     let sub_resp = Frame::NONE
         .fill(sub_bg)
-        .inner_margin(Margin::symmetric(14, 6))
+        .inner_margin(Margin::symmetric(px_i8(16), px_i8(8)))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 26.0),
+                vec2(ui.available_width(), px(28.0)),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     if app.current_view == NavView::Downloading {
@@ -71,7 +72,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                             app.inspector_open = !app.inspector_open;
                         }
 
-                        let sep_r = ui.allocate_exact_size(vec2(1.0, 14.0), Sense::hover()).0;
+                        let sep_r = ui.allocate_exact_size(vec2(1.0, px(15.0)), Sense::hover()).0;
                         ui.painter().rect_filled(sep_r, 0.0, p.border);
 
                         if app.current_view == NavView::Downloading {
@@ -89,14 +90,14 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
         Stroke::new(1.0, p.border),
     );
 
-    // 2. Reserve bottom 240px for inspector if open
-    let inspector_h = if app.inspector_open { 240.0 } else { 0.0 };
-    let list_h = (ui.available_height() - inspector_h).max(120.0);
+    // 2. Reserve bottom area for inspector if open
+    let inspector_h = if app.inspector_open { layout::inspector_height() } else { 0.0 };
+    let list_h = (ui.available_height() - inspector_h).max(px(120.0));
 
     // 3. Scrollable Task List
     ui.allocate_ui(vec2(ui.available_width(), list_h), |ui| {
         Frame::NONE
-            .inner_margin(Margin::same(12))
+            .inner_margin(Margin::same(px_i8(12)))
             .show(ui, |ui| {
                 ScrollArea::vertical()
                     .id_salt("task_list_scroll")
@@ -118,10 +119,10 @@ fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
     ui.label(
         RichText::new(t!("sidebar_downloading").as_ref())
             .strong()
-            .size(12.5)
+            .size(font_size::subheading())
             .color(p.text_primary),
     );
-    ui.add_space(4.0);
+    ui.add_space(px(6.0));
 
     let all = app.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
     let active = app.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
@@ -149,10 +150,10 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
     ui.label(
         RichText::new(t!("sidebar_completed").as_ref())
             .strong()
-            .size(12.5)
+            .size(font_size::subheading())
             .color(p.text_primary),
     );
-    ui.add_space(4.0);
+    ui.add_space(px(6.0));
 
     let done: Vec<&Task> = app
         .tasks
@@ -183,10 +184,10 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
 fn filter_pill(ui: &mut Ui, app: &WinDmApp, label: &str, count: usize, active: bool) -> bool {
     let p = app.palette();
     let text = format!("{label}  {count}");
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(font_size::small());
     let fg = if active { Color32::WHITE } else { p.text_secondary };
     let galley = ui.painter().layout_no_wrap(text, font, fg);
-    let desired = vec2(galley.size().x + 16.0, 22.0);
+    let desired = vec2(galley.size().x + px(18.0), px(25.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -207,13 +208,13 @@ fn filter_pill(ui: &mut Ui, app: &WinDmApp, label: &str, count: usize, active: b
         };
         ui.painter().rect(
             rect,
-            CornerRadius::same(6),
+            CornerRadius::same(7),
             fill,
             stroke,
             egui::StrokeKind::Inside,
         );
         ui.painter().galley(
-            pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5),
+            pos2(rect.left() + px(9.0), rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -355,22 +356,22 @@ fn icon_text_btn(
     bg_normal: Color32,
     bg_hover: Color32,
 ) -> bool {
-    let font = egui::FontId::proportional(11.5);
+    let font = egui::FontId::proportional(font_size::small());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let desired = vec2(14.0 + 5.0 + galley.size().x + 14.0, 24.0);
+    let desired = vec2(px(13.0) + px(6.0) + galley.size().x + px(16.0), px(26.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if resp.hovered() { bg_hover } else { bg_normal };
         if fill != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
         }
         let icon_rect = egui::Rect::from_center_size(
-            pos2(rect.left() + 13.0, rect.center().y),
-            vec2(12.5, 12.5),
+            pos2(rect.left() + px(14.0), rect.center().y),
+            vec2(px(13.0), px(13.0)),
         );
         paint_icon(ui.painter(), icon_rect, icon, fg);
         ui.painter().galley(
-            pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
+            pos2(rect.left() + px(25.0), rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
@@ -383,12 +384,16 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     let indices = app.filtered_task_indices();
 
     if indices.is_empty() {
-        ui.add_space(48.0);
+        ui.add_space(px(56.0));
         ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(px(40.0), px(40.0)), Sense::hover());
             paint_icon(ui.painter(), r, Icon::Inbox, p.alpha(p.text_muted, 130));
-            ui.add_space(6.0);
-            ui.label(RichText::new(t!("task_empty").as_ref()).size(12.0).color(p.text_muted));
+            ui.add_space(px(8.0));
+            ui.label(
+                RichText::new(t!("task_empty").as_ref())
+                    .size(font_size::body())
+                    .color(p.text_muted),
+            );
         });
         return;
     }
@@ -405,7 +410,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     let mut drop_target: Option<(String, bool)> = None;
     let mut dragged_label: Option<String> = None;
 
-    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.spacing_mut().item_spacing.y = px(7.0);
 
     for idx in indices {
         let task = &app.tasks[idx];
@@ -419,13 +424,21 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
 
         let card_fill = if selected { p.bg_card } else { p.bg_panel };
         let card_id = ui.scope_id().with(("task_row_body", &task_id));
-        let prev_hovered = ui.ctx().memory(|m| m.data.get_temp::<bool>(card_id).unwrap_or(false));
+        let prev_rect = ui.ctx().memory(|m| m.data.get_temp::<egui::Rect>(card_id));
+        let card_hovered = prev_rect
+            .zip(pointer_pos)
+            .is_some_and(|(r, pos)| r.contains(pos));
+        let hover_border = if p.is_dark {
+            Color32::from_rgb(0x33, 0x41, 0x55)
+        } else {
+            Color32::from_rgb(0x94, 0xa3, 0xb8)
+        };
         let card_stroke = if is_dragged {
             Stroke::new(1.5, p.sky_btn_hover)
         } else if selected {
             Stroke::new(1.2, p.alpha(p.sky, 175))
-        } else if prev_hovered {
-            Stroke::new(1.0, p.bg_hover)
+        } else if card_hovered {
+            Stroke::new(1.0, hover_border)
         } else {
             Stroke::new(1.0, p.border)
         };
@@ -435,35 +448,38 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             .fill(if is_dragged { p.alpha(p.sky_btn, 28) } else { card_fill })
             .stroke(card_stroke)
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(12, 6))
+            .inner_margin(Margin::symmetric(px_i8(12), px_i8(9)))
             .show(ui, |ui| {
-                const TOP_ROW_H: f32 = 24.0;
+                let top_row_h = px(22.0);
                 let row_w = ui.available_width();
                 ui.set_width(row_w);
                 ui.set_max_width(row_w);
-                let item_gap = ui.spacing().item_spacing.x;
-                let grip_alloc_w = 18.0;
+                let item_gap = px(6.0);
+                let grip_alloc_w = px(14.0);
                 let grip_total_w = if can_drag { grip_alloc_w + item_gap } else { 0.0 };
                 let actions_width = match task.status {
-                    TaskStatus::Queued => 90.0,
-                    TaskStatus::Completed if task.proto.is_p2p() && !is_missing => 90.0,
-                    _ => 58.0,
+                    TaskStatus::Queued => px(86.0),
+                    TaskStatus::Completed if task.proto.is_p2p() && !is_missing => px(86.0),
+                    _ => px(56.0),
                 };
                 let body_width = (row_w - grip_total_w - actions_width - item_gap).max(80.0);
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                    ui.spacing_mut().item_spacing.x = item_gap;
                     // Left Drag Handle (aligned on the top row with badge, title, and action buttons)
                     if can_drag {
                         let (grip_rect, grip_resp) =
-                            ui.allocate_exact_size(vec2(grip_alloc_w, TOP_ROW_H), Sense::drag());
+                            ui.allocate_exact_size(vec2(grip_alloc_w, top_row_h), Sense::drag());
                         let grip_color = if grip_resp.hovered() || is_dragged {
                             p.sky
+                        } else if card_hovered {
+                            p.text_secondary
                         } else {
-                            p.alpha(p.text_muted, 140)
+                            p.alpha(p.text_muted, 110)
                         };
                         paint_icon(
                             ui.painter(),
-                            egui::Rect::from_center_size(grip_rect.center(), vec2(14.0, 14.0)),
+                            egui::Rect::from_center_size(grip_rect.center(), vec2(px(13.0), px(13.0))),
                             Icon::GripVertical,
                             grip_color,
                         );
@@ -484,12 +500,12 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                             // Row 1: Proto badge + Filename + Missing badge (fixed height to align with grip & actions)
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.allocate_ui_with_layout(
-                                vec2(body_width, TOP_ROW_H),
+                                vec2(body_width, top_row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.spacing_mut().item_spacing.x = px(8.0);
                                     proto_badge(ui, &p, task.proto);
-                                    let mut name_rt = RichText::new(&task.name).size(13.0).strong();
+                                    let mut name_rt = RichText::new(&task.name).size(font_size::body()).strong();
                                     if is_missing {
                                         name_rt = name_rt.strikethrough().color(p.text_muted);
                                     } else {
@@ -498,18 +514,14 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     ui.add(egui::Label::new(name_rt).truncate());
 
                                     if is_missing {
-                                        Frame::NONE
-                                            .fill(p.alpha(p.rose, 36))
-                                            .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(Margin::symmetric(5, 1))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(t!("task_file_missing").as_ref())
-                                                        .size(10.0)
-                                                        .color(p.rose),
-                                                );
-                                            });
+                                        inline_badge(
+                                            ui,
+                                            t!("task_file_missing").as_ref(),
+                                            egui::FontId::proportional(px(10.0)),
+                                            p.rose,
+                                            p.alpha(p.rose, 36),
+                                            Some(Stroke::new(1.0, p.alpha(p.rose, 90))),
+                                        );
                                     }
                                 },
                             );
@@ -517,13 +529,13 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                             // Row 2: Progress bar (for non-completed tasks)
                             let pct = task.progress_pct();
                             if task.status != TaskStatus::Completed {
-                                ui.add_space(4.0);
-                                let bar_h = 5.0;
+                                ui.add_space(px(4.0));
+                                let bar_h = px(5.0);
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), bar_h),
                                     Sense::hover(),
                                 );
-                                ui.painter().rect_filled(bar_rect, 2.5, p.bg_elevated);
+                                ui.painter().rect_filled(bar_rect, bar_h * 0.5, p.bg_elevated);
                                 let fill_w = (bar_rect.width() * (pct as f32 / 100.0)).max(0.0);
                                 if fill_w > 0.0 {
                                     let bar_color = match task.status {
@@ -543,18 +555,19 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         bar_rect.min,
                                         vec2(fill_w, bar_h),
                                     );
-                                    ui.painter().rect_filled(filled, 2.5, bar_color);
+                                    ui.painter().rect_filled(filled, bar_h * 0.5, bar_color);
                                 }
                             }
 
                             // Row 3: Size/Pct/Conn on left + Status/Speed/ETA on right
-                            ui.add_space(4.0);
+                            ui.add_space(px(4.0));
                             ui.horizontal(|ui| {
+                                let meta_size = px(11.0);
                                 if task.status == TaskStatus::Completed {
                                     ui.label(
                                         RichText::new(format_size_mb(task.total_mb))
                                             .monospace()
-                                            .size(11.0)
+                                            .size(meta_size)
                                             .color(p.text_secondary),
                                     );
                                 } else {
@@ -566,7 +579,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                             pct
                                         ))
                                         .monospace()
-                                        .size(11.0)
+                                        .size(meta_size)
                                         .color(p.text_secondary),
                                     );
                                     if task.status == TaskStatus::Active {
@@ -578,7 +591,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         ui.label(
                                             RichText::new(conn_str)
                                                 .monospace()
-                                                .size(11.0)
+                                                .size(meta_size)
                                                 .color(p.text_muted),
                                         );
                                     }
@@ -594,7 +607,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                     format_eta(task)
                                                 ))
                                                 .monospace()
-                                                .size(11.0)
+                                                .size(meta_size)
                                                 .color(p.text_secondary),
                                             );
                                             if task.up_speed > 0.0 {
@@ -604,7 +617,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                         format_speed_mbps(task.up_speed)
                                                     ))
                                                     .monospace()
-                                                    .size(11.0)
+                                                    .size(meta_size)
                                                     .color(p.violet),
                                                 );
                                             }
@@ -615,29 +628,25 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 ))
                                                 .monospace()
                                                 .strong()
-                                                .size(11.0)
+                                                .size(meta_size)
                                                 .color(p.sky),
                                             );
                                         }
                                         TaskStatus::Queued => {
-                                            Frame::NONE
-                                                .fill(p.bg_elevated)
-                                                .corner_radius(CornerRadius::same(4))
-                                                .inner_margin(Margin::symmetric(6, 1))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        RichText::new(t!("task_status_queued").as_ref())
-                                                            .monospace()
-                                                            .size(10.5)
-                                                            .color(p.text_secondary),
-                                                    );
-                                                });
+                                            inline_badge(
+                                                ui,
+                                                t!("task_status_queued").as_ref(),
+                                                egui::FontId::monospace(px(10.5)),
+                                                p.text_secondary,
+                                                p.bg_elevated,
+                                                None,
+                                            );
                                         }
                                         TaskStatus::Paused => {
                                             ui.label(
                                                 RichText::new(t!("task_status_paused").as_ref())
                                                     .monospace()
-                                                    .size(11.0)
+                                                    .size(meta_size)
                                                     .color(p.amber),
                                             );
                                         }
@@ -646,7 +655,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 RichText::new(t!("task_status_failed_default").as_ref())
                                                     .monospace()
                                                     .strong()
-                                                    .size(11.0)
+                                                    .size(meta_size)
                                                     .color(p.rose),
                                             );
                                         }
@@ -660,28 +669,26 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                     format_speed_mbps(task.peak_speed)
                                                 ))
                                                 .monospace()
-                                                .size(11.0)
+                                                .size(meta_size)
                                                 .color(p.text_secondary),
                                             );
                                             if task.seeding {
-                                                Frame::NONE
-                                                    .fill(p.alpha(p.emerald, 32))
-                                                    .corner_radius(CornerRadius::same(4))
-                                                    .inner_margin(Margin::symmetric(6, 1))
-                                                    .show(ui, |ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{} ↑ {} · {} {:.2}",
-                                                                t!("task_seeding"),
-                                                                format_speed_mbps(task.up_speed),
-                                                                t!("task_share_ratio"),
-                                                                task.share_ratio
-                                                            ))
-                                                            .monospace()
-                                                            .size(10.5)
-                                                            .color(p.emerald),
-                                                        );
-                                                    });
+                                                ui.add_space(px(4.0));
+                                                let seed_text = format!(
+                                                    "{} ↑ {} · {} {:.2}",
+                                                    t!("task_seeding"),
+                                                    format_speed_mbps(task.up_speed),
+                                                    t!("task_share_ratio"),
+                                                    task.share_ratio
+                                                );
+                                                inline_badge(
+                                                    ui,
+                                                    &seed_text,
+                                                    egui::FontId::monospace(px(10.5)),
+                                                    p.emerald,
+                                                    p.alpha(p.emerald, 32),
+                                                    None,
+                                                );
                                             }
                                         }
                                     }
@@ -689,13 +696,13 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                             });
 
                             if task.status == TaskStatus::Failed && !task.error_msg.is_empty() {
-                                ui.add_space(4.0);
+                                ui.add_space(px(3.0));
                                 let localized_err = localize_error_message(&task.error_msg);
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(localized_err)
                                             .monospace()
-                                            .size(10.5)
+                                            .size(px(11.0))
                                             .color(p.rose),
                                     )
                                     .wrap(),
@@ -707,10 +714,10 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
 
                     // Right-side per-status action buttons (aligned on the top row)
                     ui.allocate_ui_with_layout(
-                        vec2(actions_width, TOP_ROW_H),
+                        vec2(actions_width, top_row_h),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                        let btn_sz = vec2(24.0, 24.0);
+                        let btn_sz = vec2(px(24.0), px(24.0));
                         match task.status {
                             TaskStatus::Active => {
                                 if icon_button(
@@ -907,11 +914,11 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
 
         // Row click ONLY covers middle body_rect so it NEVER steals clicks from action buttons or drag handle!
         let card_rect = frame_resp.response.rect;
+        ui.ctx().memory_mut(|m| m.data.insert_temp(card_id, card_rect));
         if body_rect.is_positive() {
             let row_sense = ui
-                .interact(body_rect, card_id, Sense::click())
+                .interact(body_rect, card_id.with("click"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.ctx().memory_mut(|m| m.data.insert_temp(card_id, row_sense.hovered()));
             if row_sense.clicked() && pending_action.is_none() && app.dragging_task_id.is_none() {
                 pending_action = Some(RowAction::Select(task_id.clone()));
             }
@@ -942,13 +949,13 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             egui::Id::unique("drag_ghost_pill"),
         ));
         let text = format!("⇅  {name}");
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), Color32::WHITE);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(font_size::button()), Color32::WHITE);
         let pill_rect = egui::Rect::from_min_size(
-            pos + vec2(14.0, -14.0),
-            galley.size() + vec2(18.0, 10.0),
+            pos + vec2(px(14.0), -px(14.0)),
+            galley.size() + vec2(px(18.0), px(10.0)),
         );
         painter.rect_filled(pill_rect, CornerRadius::same(8), p.sky_btn);
-        painter.galley(pill_rect.min + vec2(9.0, 5.0), galley, Color32::WHITE);
+        painter.galley(pill_rect.min + vec2(px(9.0), px(5.0)), galley, Color32::WHITE);
     }
 
     // Complete drag-and-drop on pointer release
@@ -1056,6 +1063,37 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
     }
 }
 
+fn inline_badge(
+    ui: &mut Ui,
+    text: &str,
+    font: egui::FontId,
+    fg: Color32,
+    fill: Color32,
+    stroke: Option<Stroke>,
+) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let badge_sz = vec2(galley.size().x + px(12.0), galley.size().y + px(4.0));
+    let (rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            fill,
+            stroke.unwrap_or(Stroke::NONE),
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = if galley.mesh_bounds.is_finite() {
+            rect.center() - galley.mesh_bounds.center().to_vec2()
+        } else {
+            pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            )
+        };
+        ui.painter().galley(text_pos, galley, fg);
+    }
+}
+
 pub fn proto_badge(ui: &mut Ui, p: &crate::theme::Palette, proto: Protocol) {
     let color = p.proto_color(proto);
     let label = match proto {
@@ -1064,12 +1102,12 @@ pub fn proto_badge(ui: &mut Ui, p: &crate::theme::Palette, proto: Protocol) {
         Protocol::Bt => t!("proto_bt"),
         Protocol::Magnet => t!("proto_magnet"),
     };
-    Frame::NONE
-        .fill(p.alpha(color, 34))
-        .stroke(Stroke::new(1.0, p.alpha(color, 85)))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label.as_ref()).monospace().size(10.0).strong().color(color));
-        });
+    inline_badge(
+        ui,
+        label.as_ref(),
+        egui::FontId::monospace(px(10.0)),
+        color,
+        p.alpha(color, 34),
+        Some(Stroke::new(1.0, p.alpha(color, 85))),
+    );
 }

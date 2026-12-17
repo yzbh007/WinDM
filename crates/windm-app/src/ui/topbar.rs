@@ -3,18 +3,19 @@ use rust_i18n::t;
 
 use crate::app::WinDmApp;
 use crate::icons::{Icon, icon_button, paint_icon};
+use crate::theme::{font_size, layout, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
     let ctx = ui.ctx().clone();
     let p = app.palette();
 
     let panel_resp = egui::Panel::top("topbar")
-        .exact_size(48.0)
+        .exact_size(layout::topbar_height())
         .show_separator_line(false)
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .inner_margin(Margin::symmetric(12, 0)),
+                .inner_margin(Margin::symmetric(px_i8(14), 0)),
         )
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
@@ -23,7 +24,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     && icon_button(
                         ui,
                         Icon::PanelLeft,
-                        vec2(28.0, 28.0),
+                        vec2(px(30.0), px(30.0)),
                         p.text_secondary,
                         p.text_primary,
                         Color32::TRANSPARENT,
@@ -36,43 +37,61 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                 }
 
                 // Brand icon + WinDM + v0.1 badge
-                let (logo_rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                let (logo_rect, _) = ui.allocate_exact_size(vec2(px(28.0), px(28.0)), Sense::hover());
                 ui.painter()
                     .rect_filled(logo_rect, CornerRadius::same(8), p.sky_btn);
                 paint_icon(
                     ui.painter(),
-                    egui::Rect::from_center_size(logo_rect.center(), vec2(15.0, 15.0)),
+                    egui::Rect::from_center_size(logo_rect.center(), vec2(px(15.0), px(15.0))),
                     Icon::Zap,
                     Color32::WHITE,
                 );
 
-                ui.label(RichText::new("WinDM").strong().size(14.0).color(p.text_primary));
-                ui.allocate_ui_with_layout(
-                    vec2(34.0, 20.0),
-                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                    |ui| {
-                        Frame::NONE
-                            .fill(p.bg_elevated)
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(5, 2))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("v0.1").monospace().size(10.0).color(p.text_secondary));
-                            });
-                    },
+                ui.label(
+                    RichText::new("WinDM")
+                        .strong()
+                        .size(font_size::subheading())
+                        .color(p.text_primary),
                 );
+                // Crisp pill badge sized tightly around "v0.1" (never stretches to full topbar height)
+                {
+                    let ver_font = egui::FontId::monospace(font_size::badge());
+                    let ver_galley = ui
+                        .painter()
+                        .layout_no_wrap("v0.1".to_string(), ver_font, p.text_secondary);
+                    let badge_sz = vec2(
+                        ver_galley.size().x + px(12.0),
+                        ver_galley.size().y + px(4.0),
+                    );
+                    let (badge_rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
+                    if ui.is_rect_visible(badge_rect) {
+                        ui.painter()
+                            .rect_filled(badge_rect, CornerRadius::same(5), p.bg_elevated);
+                        let text_pos = if ver_galley.mesh_bounds.is_finite() {
+                            badge_rect.center() - ver_galley.mesh_bounds.center().to_vec2()
+                        } else {
+                            egui::pos2(
+                                badge_rect.center().x - ver_galley.size().x * 0.5,
+                                badge_rect.center().y - ver_galley.size().y * 0.5,
+                            )
+                        };
+                        ui.painter().galley(text_pos, ver_galley, p.text_secondary);
+                    }
+                }
 
-                ui.add_space(4.0);
-                let sep_rect = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover()).0;
+                ui.add_space(px(5.0));
+                let sep_rect = ui.allocate_exact_size(vec2(1.0, px(18.0)), Sense::hover()).0;
                 ui.painter().rect_filled(sep_rect, 0.0, p.border);
-                ui.add_space(4.0);
+                ui.add_space(px(5.0));
 
                 // Primary "+ 新建下载" button with crisp vector Plus icon
+                let action_h = px(30.0);
                 let label_text = t!("topbar_new_download");
-                let font = egui::FontId::proportional(12.0);
+                let font = egui::FontId::proportional(font_size::button());
                 let galley = ui
                     .painter()
                     .layout_no_wrap(label_text.into_owned(), font, Color32::WHITE);
-                let btn_sz = vec2(14.0 + 6.0 + galley.size().x + 22.0, 28.0);
+                let btn_sz = vec2(px(14.0) + px(7.0) + galley.size().x + px(24.0), action_h);
                 let (btn_rect, btn_resp) = ui.allocate_exact_size(btn_sz, Sense::click());
                 if ui.is_rect_visible(btn_rect) {
                     let fill = if btn_resp.hovered() {
@@ -82,12 +101,12 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     };
                     ui.painter().rect_filled(btn_rect, CornerRadius::same(8), fill);
                     let plus_rect = egui::Rect::from_center_size(
-                        egui::pos2(btn_rect.left() + 16.0, btn_rect.center().y),
-                        vec2(12.0, 12.0),
+                        egui::pos2(btn_rect.left() + px(16.0), btn_rect.center().y),
+                        vec2(px(13.0), px(13.0)),
                     );
                     paint_icon(ui.painter(), plus_rect, Icon::Plus, Color32::WHITE);
                     ui.painter().galley(
-                        egui::pos2(btn_rect.left() + 27.0, btn_rect.center().y - galley.size().y * 0.5),
+                        egui::pos2(btn_rect.left() + px(28.0), btn_rect.center().y - galley.size().y * 0.5),
                         galley,
                         Color32::WHITE,
                     );
@@ -105,7 +124,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     if icon_button(
                         ui,
                         theme_icon,
-                        vec2(28.0, 28.0),
+                        vec2(action_h, action_h),
                         p.text_secondary,
                         p.text_primary,
                         Color32::TRANSPARENT,
@@ -117,32 +136,47 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                         app.request_theme_toggle(&ctx);
                     }
 
-                    ui.add_space(4.0);
+                    ui.add_space(px(6.0));
 
-                    ui.allocate_ui_with_layout(
-                        vec2(236.0, 28.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            Frame::NONE
-                                .fill(p.bg_card)
-                                .stroke(Stroke::new(1.0, p.border))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(8, 4))
-                                .show(ui, |ui| {
-                                    ui.set_width(220.0);
-                                    ui.horizontal_centered(|ui| {
-                                        let (icon_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                        paint_icon(ui.painter(), icon_r, Icon::Search, p.text_muted);
-                                        ui.add(
-                                            TextEdit::singleline(&mut app.search_query)
-                                                .desired_width(194.0)
-                                                .frame(Frame::NONE)
-                                                .font(egui::TextStyle::Body)
-                                                .hint_text(t!("topbar_search_placeholder").as_ref()),
-                                        );
-                                    });
-                                });
-                        },
+                    // Search box: exact same height as "+ 新建下载" button, centered icon & singleline input
+                    let search_w = px(248.0);
+                    let (box_rect, _) = ui.allocate_exact_size(vec2(search_w, action_h), Sense::hover());
+                    if ui.is_rect_visible(box_rect) {
+                        ui.painter().rect(
+                            box_rect,
+                            CornerRadius::same(8),
+                            p.bg_card,
+                            Stroke::new(1.0, p.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(box_rect.left() + px(15.0), box_rect.center().y),
+                            vec2(px(14.0), px(14.0)),
+                        );
+                        paint_icon(ui.painter(), icon_rect, Icon::Search, p.text_muted);
+                    }
+                    let text_h = ui.text_style_height(&egui::TextStyle::Button);
+                    let edit_rect = egui::Rect::from_center_size(
+                        egui::pos2(
+                            (box_rect.left() + px(28.0) + box_rect.right() - px(8.0)) * 0.5,
+                            box_rect.center().y,
+                        ),
+                        vec2((box_rect.width() - px(36.0)).max(20.0), text_h),
+                    );
+                    let mut child_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(edit_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    child_ui.spacing_mut().interact_size.y = 0.0;
+                    child_ui.add(
+                        TextEdit::singleline(&mut app.search_query)
+                            .desired_width(edit_rect.width())
+                            .frame(Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .font(egui::TextStyle::Button)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .hint_text(t!("topbar_search_placeholder").as_ref()),
                     );
                 });
             });

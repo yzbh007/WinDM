@@ -117,7 +117,6 @@ impl WinDmApp {
         let (settings, mut tasks) = runtime.load_initial_state(default_dir, initial_lang);
 
         apply_language_and_fonts(&cc.egui_ctx, settings.language);
-        cc.egui_ctx.set_zoom_factor(1.38);
         let palette = apply_theme(&cc.egui_ctx, settings.theme);
         cc.egui_ctx
             .send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));

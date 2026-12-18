@@ -27,7 +27,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             ui.painter()
                 .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 125));
             if resp.clicked() {
-                app.new_task_modal.open = false;
+                app.new_task_modal.reset_form(&app.settings.download_dir);
             }
         });
 
@@ -42,8 +42,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     };
     let has_batch_preview = app.new_task_modal.tab == NewTaskModalTab::Batch && !batch_urls.is_empty();
 
-    let modal_w = px(580.0);
+    let modal_w = px(620.0);
     let mut modal_h = px(358.0);
+    if app.new_task_modal.tab == NewTaskModalTab::Single
+        && matches!(&app.new_task_modal.probe_state, UrlProbeState::Failed(e) if e.len() > 48)
+    {
+        modal_h += px(16.0);
+    }
     if app.new_task_modal.use_auth {
         modal_h += px(32.0);
     }
@@ -55,6 +60,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         (screen.center().y - px(215.0)).max(screen.top() + px(24.0)),
     );
 
+    let mut can_submit = false;
+    let margin = px_i8(14);
     Window::new("new_task_modal_win")
         .title_bar(false)
         .collapsible(false)
@@ -67,13 +74,19 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 .fill(p.bg_panel)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(px_i8(14))),
+                .inner_margin(Margin::same(margin)),
         )
         .show(ctx, |ui| {
+            let inner_w = (modal_w - margin as f32 * 2.0).max(200.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.spacing_mut().item_spacing.y = px(6.0);
 
             // Header row: DownloadCloud Icon + Title + Single/Batch Tabs + Close
-            ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(inner_w, px(28.0)),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| {
                 let (cloud_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(18.0)), Sense::hover());
                 paint_icon(ui.painter(), cloud_r, Icon::DownloadCloud, p.sky);
                 ui.label(
@@ -132,22 +145,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         close_requested = true;
                     }
                 });
-            });
+                },
+            );
 
             ui.separator();
 
             // Tab body: compact layout with identical spacing across both tabs
             match app.new_task_modal.tab {
                 NewTaskModalTab::Single => {
-                    let first_line = app
-                        .new_task_modal
-                        .urls_text
-                        .lines()
-                        .map(str::trim)
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("")
-                        .to_string();
-                    let detected = detect_protocol(&first_line);
+                    let single_url = app.new_task_modal.urls_text.trim().to_string();
+                    let detected = detect_protocol(&single_url);
                     let detected_badge = match detected {
                         Some(Protocol::Http) => Some("HTTP/S"),
                         Some(Protocol::Ftp) => Some("FTP"),
@@ -156,15 +163,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         None => None,
                     };
 
-                    // Debounce URL probe when first line changes to a valid HTTP/FTP URL
                     if matches!(detected, Some(Protocol::Http | Protocol::Ftp)) {
-                        if app.new_task_modal.probe_target_url != first_line {
-                            app.new_task_modal.probe_target_url = first_line.clone();
+                        if app.new_task_modal.probe_target_url != single_url {
+                            app.new_task_modal.probe_target_url = single_url.clone();
                             app.new_task_modal.probe_last_edit = Some(Instant::now());
                             app.new_task_modal.probe_state = UrlProbeState::Idle;
 
                             // Auto-populate inline credentials (e.g. ftp://user:pass@host/file)
-                            if let Ok(parsed) = url::Url::parse(&normalize_download_url(&first_line)) {
+                            if let Ok(parsed) = url::Url::parse(&normalize_download_url(&single_url)) {
                                 let u = parsed.username();
                                 let pw = parsed.password().unwrap_or("");
                                 if !u.is_empty() || !pw.is_empty() {
@@ -212,13 +218,18 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         .url_placeholder
                         .as_deref()
                         .unwrap_or(&default_hint);
-                    ui.add(
-                        TextEdit::multiline(&mut app.new_task_modal.urls_text)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::TextStyle::Monospace)
-                            .hint_text(url_hint),
-                    );
+                    if ui
+                        .add(
+                            TextEdit::multiline(&mut app.new_task_modal.urls_text)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text(url_hint),
+                        )
+                        .changed()
+                    {
+                        app.new_task_modal.urls_text.retain(|c| c != '\r' && c != '\n');
+                    }
 
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -252,10 +263,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         vec2(ui.available_width(), px(18.0)),
                         egui::Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(
-                                RichText::new(t!("modal_batch_hint").as_ref())
-                                    .size(font_size::small())
-                                    .color(p.text_muted),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(t!("modal_batch_hint").as_ref())
+                                        .size(font_size::small())
+                                        .color(p.text_muted),
+                                )
+                                .wrap(),
                             );
                         },
                     );
@@ -582,31 +596,48 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             }
 
             // Footer buttons
+            can_submit = match app.new_task_modal.tab {
+                NewTaskModalTab::Single => {
+                    let single_url = app.new_task_modal.urls_text.trim();
+                    let url_ok = is_valid_download_url(single_url);
+                    let probe_ok = if matches!(detect_protocol(single_url), Some(Protocol::Http | Protocol::Ftp)) {
+                        app.new_task_modal.probe_target_url == single_url
+                            && matches!(app.new_task_modal.probe_state, UrlProbeState::Ready(_))
+                    } else {
+                        true
+                    };
+                    url_ok && probe_ok
+                }
+                NewTaskModalTab::Batch => {
+                    !batch_urls.is_empty() && batch_urls.first().is_some_and(|u| is_valid_batch_url(u))
+                }
+            };
+
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let now_btn = egui::Button::new(
                     RichText::new(t!("modal_download_now").as_ref())
                         .size(font_size::button())
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(if can_submit { Color32::WHITE } else { p.text_muted }),
                 )
-                .fill(p.sky_btn)
+                .fill(if can_submit { p.sky_btn } else { p.bg_elevated })
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(8))
                 .min_size(vec2(px(88.0), px(30.0)));
-                if ui.add(now_btn).clicked() {
+                if ui.add_enabled(can_submit, now_btn).clicked() {
                     download_now_requested = true;
                 }
 
                 let later_btn = egui::Button::new(
                     RichText::new(t!("modal_download_later").as_ref())
                         .size(font_size::button())
-                        .color(p.text_primary),
+                        .color(if can_submit { p.text_primary } else { p.text_muted }),
                 )
                 .fill(p.bg_elevated)
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(8))
                 .min_size(vec2(px(88.0), px(30.0)));
-                if ui.add(later_btn).clicked() {
+                if ui.add_enabled(can_submit, later_btn).clicked() {
                     download_later_requested = true;
                 }
 
@@ -626,10 +657,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         });
 
     if close_requested {
-        app.new_task_modal.open = false;
+        app.new_task_modal.reset_form(&app.settings.download_dir);
     }
 
-    if download_now_requested || download_later_requested {
+    if (download_now_requested || download_later_requested) && can_submit {
         let start_immediately = download_now_requested;
         let save_dir = if app.new_task_modal.save_dir.trim().is_empty() {
             app.settings.download_dir.clone()
@@ -642,64 +673,41 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
         match app.new_task_modal.tab {
             NewTaskModalTab::Single => {
-                let urls: Vec<String> = app
-                    .new_task_modal
-                    .urls_text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(normalize_download_url)
-                    .collect();
-                if urls.is_empty() {
+                let raw_u = app.new_task_modal.urls_text.trim().to_string();
+                if raw_u.is_empty() {
                     app.toasts.push(t!("toast_enter_url").as_ref());
                     return;
                 }
-                let probed = match &app.new_task_modal.probe_state {
-                    UrlProbeState::Ready(info) => Some((
-                        normalize_download_url(&app.new_task_modal.probe_target_url),
-                        info.country_code.clone(),
-                        info.latency_ms,
-                    )),
-                    _ => None,
-                };
-                let mut added_count = 0usize;
-                for u in &urls {
-                    let id = app.runtime.next_task_id();
-                    let mut task = Task::new_queued_from_url(
-                        id,
-                        u,
-                        &save_dir,
-                        &app.settings,
-                        use_auth,
-                        auth_user.clone(),
-                        auth_pass.clone(),
-                    );
-                    if !crate::runtime::resolve_task_file_conflict(
-                        &mut task,
-                        &app.tasks,
-                        app.settings.file_conflict_policy,
-                    ) {
-                        app.toasts
-                            .push(format!("{}: {}", t!("toast_skipped_existing"), task.name));
-                        continue;
-                    }
-                    if let Some((probed_url, country_code, latency_ms)) = &probed
-                        && probed_url == u
+                let u = normalize_download_url(&raw_u);
+                let id = app.runtime.next_task_id();
+                let mut task = Task::new_queued_from_url(
+                    id,
+                    &u,
+                    &save_dir,
+                    &app.settings,
+                    use_auth,
+                    auth_user.clone(),
+                    auth_pass.clone(),
+                );
+                if !crate::runtime::resolve_task_file_conflict(
+                    &mut task,
+                    &app.tasks,
+                    app.settings.file_conflict_policy,
+                ) {
+                    app.toasts
+                        .push(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                } else {
+                    if let UrlProbeState::Ready(info) = &app.new_task_modal.probe_state
+                        && app.new_task_modal.probe_target_url == raw_u
                     {
-                        task.server_country_code = country_code.clone();
-                        task.server_latency_ms = Some(*latency_ms);
+                        task.server_country_code = info.country_code.clone();
+                        task.server_latency_ms = Some(info.latency_ms);
                     }
                     if !start_immediately {
                         task.status = TaskStatus::Paused;
                     }
                     app.tasks.push(task);
-                    added_count += 1;
-                }
-                app.new_task_modal.urls_text.clear();
-                app.new_task_modal.reset_probe();
-                if added_count > 0 {
-                    app.toasts
-                        .push(format!("{} ({added_count})", t!("toast_added_tasks")));
+                    app.toasts.push(format!("{} (1)", t!("toast_added_tasks")));
                 }
             }
             NewTaskModalTab::Batch => {
@@ -754,7 +762,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             app.reconcile_queue();
         }
         app.save_tasks();
-        app.new_task_modal.open = false;
+        app.new_task_modal.reset_form(&app.settings.download_dir);
     }
 }
 
@@ -792,16 +800,19 @@ fn render_probe_info_card(
                     );
                 }
                 UrlProbeState::Failed(err) => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.label(
                             RichText::new(format!("{}:", t!("modal_server")))
                                 .size(font_size::small())
                                 .color(p.text_muted),
                         );
-                        ui.label(
-                            RichText::new(err)
-                                .size(font_size::small())
-                                .color(p.rose),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(err)
+                                    .size(font_size::small())
+                                    .color(p.rose),
+                            )
+                            .wrap(),
                         );
                     });
                 }
@@ -980,4 +991,71 @@ fn preview_line(ui: &mut egui::Ui, p: &crate::theme::Palette, label: &str, value
                 );
             });
     });
+}
+
+fn has_valid_host(parsed: &url::Url) -> bool {
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.is_empty() {
+        return false;
+    }
+    host.contains('.')
+        || host.eq_ignore_ascii_case("localhost")
+        || parsed.host().is_some_and(|h| !matches!(h, url::Host::Domain(_)))
+}
+
+fn is_valid_http_url(normalized: &str) -> bool {
+    if normalized.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(normalized) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && has_valid_host(&parsed)
+}
+
+fn is_valid_ftp_url(normalized: &str) -> bool {
+    if normalized.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(normalized) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "ftp" | "ftps") || !has_valid_host(&parsed) {
+        return false;
+    }
+    let path = parsed.path();
+    !path.is_empty() && path != "/"
+}
+
+fn is_valid_batch_url(raw: &str) -> bool {
+    let normalized = normalize_download_url(raw);
+    is_valid_http_url(&normalized) || is_valid_ftp_url(&normalized)
+}
+
+fn is_valid_download_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = normalize_download_url(trimmed);
+    let lower = normalized.to_ascii_lowercase();
+    match detect_protocol(&normalized) {
+        Some(Protocol::Http) => is_valid_http_url(&normalized),
+        Some(Protocol::Ftp) => is_valid_ftp_url(&normalized),
+        Some(Protocol::Magnet) => {
+            lower.starts_with("magnet:?")
+                && (lower.contains("xt=urn:btih:") || lower.contains("xt=urn:btmh:"))
+                && !normalized.chars().any(char::is_whitespace)
+        }
+        Some(Protocol::Bt) => {
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                is_valid_http_url(&normalized)
+            } else {
+                std::path::Path::new(&normalized).is_file()
+            }
+        }
+        None => false,
+    }
 }

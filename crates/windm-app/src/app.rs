@@ -94,6 +94,12 @@ impl NewTaskModalState {
         self.probe_last_sent_url.clear();
         self.probe_state = UrlProbeState::Idle;
     }
+
+    pub fn reset_form(&mut self, default_dir: &str) {
+        let next_seq = self.probe_seq.wrapping_add(1);
+        *self = Self::new(default_dir);
+        self.probe_seq = next_seq;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -277,17 +283,13 @@ impl WinDmApp {
     }
 
     pub fn open_new_task_modal(&mut self) {
-        self.new_task_modal.save_dir = self.settings.download_dir.clone();
-        self.new_task_modal.refresh_disk_info();
+        self.new_task_modal.reset_form(&self.settings.download_dir);
         self.new_task_modal.open = true;
     }
 
     pub fn open_new_task_modal_with_url(&mut self, url: String) {
-        self.new_task_modal.tab = NewTaskModalTab::Single;
+        self.new_task_modal.reset_form(&self.settings.download_dir);
         self.new_task_modal.urls_text = url;
-        self.new_task_modal.save_dir = self.settings.download_dir.clone();
-        self.new_task_modal.refresh_disk_info();
-        self.new_task_modal.reset_probe();
         self.new_task_modal.open = true;
     }
 

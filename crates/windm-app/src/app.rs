@@ -3,11 +3,12 @@ use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 use windm_core::{
-    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView, Protocol,
+    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView,
     Task, TaskStatus, ThemeMode, ToastQueue, match_clipboard_download_url,
 };
 use windm_platform::{
     ClipboardWatcher, DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path,
+    set_window_titlebar_appearance,
 };
 
 use crate::i18n::{apply_language_and_fonts, detect_initial_language};
@@ -113,7 +114,12 @@ pub enum DeleteConfirmState {
     },
     ClearCompleted {
         count: usize,
+        filter: CompletedProtoFilter,
         delete_local_files: bool,
+    },
+    ClearDownloading {
+        count: usize,
+        filter: DownloadingStatusFilter,
     },
 }
 
@@ -148,6 +154,7 @@ pub struct WinDmApp {
     last_db_checkpoint: Instant,
     last_speed_sample: Instant,
     palette: Palette,
+    applied_titlebar_dark: Option<bool>,
 }
 
 impl WinDmApp {
@@ -192,12 +199,13 @@ impl WinDmApp {
             delete_modal: DeleteConfirmState::Closed,
             toasts: ToastQueue::default(),
             clipboard_watcher: ClipboardWatcher::new(Duration::from_millis(450)),
-            global_down_history: vec![0.0; 30],
-            global_up_history: vec![0.0; 30],
+            global_down_history: vec![0.0; 120],
+            global_up_history: vec![0.0; 120],
             pending_theme_toggle: false,
             last_db_checkpoint: Instant::now(),
             last_speed_sample: Instant::now(),
             palette,
+            applied_titlebar_dark: None,
         }
     }
 
@@ -302,32 +310,12 @@ impl WinDmApp {
             .filter(|(_, task)| {
                 match self.current_view {
                     NavView::Downloading => {
-                        if !task.status.is_downloading_view() {
-                            return false;
-                        }
-                        let ok = match self.sub_status_filter {
-                            DownloadingStatusFilter::All => true,
-                            DownloadingStatusFilter::Active => task.status == TaskStatus::Active,
-                            DownloadingStatusFilter::Queued => task.status == TaskStatus::Queued,
-                            DownloadingStatusFilter::Paused => task.status == TaskStatus::Paused,
-                            DownloadingStatusFilter::Failed => task.status == TaskStatus::Failed,
-                        };
-                        if !ok {
+                        if !self.sub_status_filter.matches(task.status) {
                             return false;
                         }
                     }
                     NavView::Completed => {
-                        if task.status != TaskStatus::Completed {
-                            return false;
-                        }
-                        let ok = match self.completed_proto_filter {
-                            CompletedProtoFilter::All => true,
-                            CompletedProtoFilter::Http => task.proto == Protocol::Http,
-                            CompletedProtoFilter::Ftp => task.proto == Protocol::Ftp,
-                            CompletedProtoFilter::Bt => task.proto == Protocol::Bt,
-                            CompletedProtoFilter::Magnet => task.proto == Protocol::Magnet,
-                        };
-                        if !ok {
+                        if task.status != TaskStatus::Completed || !self.completed_proto_filter.matches(task.proto) {
                             return false;
                         }
                     }
@@ -386,7 +374,6 @@ impl WinDmApp {
         }
 
         if self.new_task_modal.open
-            && self.new_task_modal.tab == NewTaskModalTab::Single
             && !self.new_task_modal.probe_target_url.is_empty()
             && self.new_task_modal.probe_target_url != self.new_task_modal.probe_last_sent_url
             && self
@@ -431,11 +418,11 @@ impl WinDmApp {
             let down = self.total_down_speed();
             let up = self.total_up_speed();
             self.global_down_history.push(down);
-            if self.global_down_history.len() > 30 {
+            if self.global_down_history.len() > 120 {
                 self.global_down_history.remove(0);
             }
             self.global_up_history.push(up);
-            if self.global_up_history.len() > 30 {
+            if self.global_up_history.len() > 120 {
                 self.global_up_history.remove(0);
             }
         }
@@ -487,8 +474,22 @@ impl eframe::App for WinDmApp {
         self.save_settings();
         self.save_tasks();
     }
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.apply_pending_theme_toggle(ctx);
+        if self.applied_titlebar_dark != Some(self.palette.is_dark) {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = frame.window_handle()
+                && let RawWindowHandle::Win32(win32) = handle.as_raw()
+            {
+                let caption_rgb = if self.palette.is_dark {
+                    None
+                } else {
+                    Some([0xe2, 0xe8, 0xf0])
+                };
+                set_window_titlebar_appearance(win32.hwnd.get(), self.palette.is_dark, caption_rgb);
+                self.applied_titlebar_dark = Some(self.palette.is_dark);
+            }
+        }
         self.tick_background_state(ctx);
         self.schedule_repaint(ctx);
     }

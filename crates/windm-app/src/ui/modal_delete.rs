@@ -1,6 +1,6 @@
 use egui::{Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, Window, vec2};
 use rust_i18n::t;
-use windm_core::TaskStatus;
+use windm_core::{CompletedProtoFilter, DownloadingStatusFilter, TaskStatus};
 
 use crate::app::{DeleteConfirmState, WinDmApp};
 use crate::icons::{Icon, paint_icon};
@@ -60,13 +60,64 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     *file_missing,
                     t!("delete_confirm_btn").into_owned(),
                 ),
-                DeleteConfirmState::ClearCompleted { count, .. } => (
-                    t!("delete_title_clear").into_owned(),
-                    format!("{} ({count} {})", t!("delete_clear_subtitle"), t!("delete_count_unit")),
-                    t!("delete_chk_clear").into_owned(),
-                    false,
-                    format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
-                ),
+                DeleteConfirmState::ClearCompleted { count, filter, .. } => {
+                    let proto_label = match filter {
+                        CompletedProtoFilter::All => None,
+                        CompletedProtoFilter::Http => Some(t!("proto_http")),
+                        CompletedProtoFilter::Ftp => Some(t!("proto_ftp")),
+                        CompletedProtoFilter::Bt => Some(t!("proto_bt")),
+                        CompletedProtoFilter::Magnet => Some(t!("proto_magnet")),
+                    };
+                    let (title, sub) = match &proto_label {
+                        Some(scope) => (
+                            t!("delete_title_clear_scoped", scope = scope.as_ref()).into_owned(),
+                            t!("delete_clear_scoped_subtitle", scope = scope.as_ref()).into_owned(),
+                        ),
+                        None => (
+                            t!("delete_title_clear").into_owned(),
+                            t!("delete_clear_subtitle").into_owned(),
+                        ),
+                    };
+                    (
+                        title,
+                        format!("{sub} ({count} {})", t!("delete_count_unit")),
+                        t!("delete_chk_clear").into_owned(),
+                        false,
+                        format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
+                    )
+                }
+                DeleteConfirmState::ClearDownloading { count, filter } => {
+                    let filter_label = match filter {
+                        DownloadingStatusFilter::All => None,
+                        DownloadingStatusFilter::Active => Some(t!("filter_active")),
+                        DownloadingStatusFilter::Queued => Some(t!("filter_queued")),
+                        DownloadingStatusFilter::Paused => Some(t!("filter_paused")),
+                        DownloadingStatusFilter::Failed => Some(t!("filter_failed")),
+                    };
+                    let (title, sub, note) = match &filter_label {
+                        Some(scope) => (
+                            t!("delete_title_clear_downloading_scoped", scope = scope.as_ref()).into_owned(),
+                            t!(
+                                "delete_clear_downloading_scoped_subtitle",
+                                scope = scope.as_ref()
+                            )
+                            .into_owned(),
+                            t!("delete_clear_downloading_scoped_note", scope = scope.as_ref()).into_owned(),
+                        ),
+                        None => (
+                            t!("delete_title_clear_downloading").into_owned(),
+                            t!("delete_clear_downloading_subtitle").into_owned(),
+                            t!("delete_clear_downloading_note").into_owned(),
+                        ),
+                    };
+                    (
+                        title,
+                        format!("{sub} ({count} {})", t!("delete_count_unit")),
+                        note,
+                        false,
+                        format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
+                    )
+                }
                 DeleteConfirmState::Closed => return,
             };
 
@@ -114,6 +165,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         DeleteConfirmState::ClearCompleted { delete_local_files, .. } => {
                             ui.checkbox(delete_local_files, chk_label)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
+                        DeleteConfirmState::ClearDownloading { .. } => {
+                            ui.label(
+                                RichText::new(chk_label)
+                                    .size(font_size::small())
+                                    .color(p.text_secondary),
+                            );
                         }
                         DeleteConfirmState::Closed => {}
                     });
@@ -185,10 +243,15 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             }
             DeleteConfirmState::ClearCompleted {
                 count,
+                filter,
                 delete_local_files,
             } => {
                 let mut direct_paths = Vec::new();
-                for t in app.tasks.iter().filter(|t| t.status == TaskStatus::Completed) {
+                for t in app
+                    .tasks
+                    .iter()
+                    .filter(|t| t.status == TaskStatus::Completed && filter.matches(t.proto))
+                {
                     if t.proto.is_p2p() {
                         app.runtime.remove_bt_record(&t.id, delete_local_files);
                     } else if delete_local_files {
@@ -198,7 +261,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 if !direct_paths.is_empty() {
                     app.runtime.delete_local_files(direct_paths);
                 }
-                app.tasks.retain(|t| t.status != TaskStatus::Completed);
+                app.tasks
+                    .retain(|t| !(t.status == TaskStatus::Completed && filter.matches(t.proto)));
                 if let Some(sel) = &app.selected_task_id
                     && !app.tasks.iter().any(|t| &t.id == sel)
                 {
@@ -211,6 +275,26 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     format!("{} ({count})", t!("toast_cleared_records"))
                 };
                 app.toasts.push(msg);
+            }
+            DeleteConfirmState::ClearDownloading { count, filter } => {
+                let to_remove: Vec<(String, String)> = app
+                    .tasks
+                    .iter()
+                    .filter(|t| filter.matches(t.status))
+                    .map(|t| (t.id.clone(), t.part_path()))
+                    .collect();
+                for (id, part_path) in to_remove {
+                    app.runtime.cancel_and_cleanup(&id, part_path);
+                }
+                app.tasks.retain(|t| !filter.matches(t.status));
+                if let Some(sel) = &app.selected_task_id
+                    && !app.tasks.iter().any(|t| &t.id == sel)
+                {
+                    app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
+                }
+                app.save_tasks();
+                app.toasts
+                    .push(format!("{} ({count})", t!("toast_cleared_downloading")));
             }
             DeleteConfirmState::Closed => {}
         }

@@ -24,3 +24,4 @@ sys-locale.workspace = true
 serde.workspace = true
 tokio.workspace = true
 url.workspace = true
+raw-window-handle = "0.6"

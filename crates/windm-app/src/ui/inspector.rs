@@ -46,13 +46,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                 );
             });
         let hr = hdr_resp.response.rect;
-        ui.painter().line_segment(
-            [
-                pos2(hr.left(), hr.bottom() - 0.5),
-                pos2(hr.left() + full_w, hr.bottom() - 0.5),
-            ],
-            Stroke::new(1.0, p.border),
-        );
+        crate::theme::paint_h_divider(ui.painter(), hr.left(), hr.left() + full_w, hr.bottom() - 1.0, p.border);
 
             // Inspector Body (Overview adapts to exact bounds without scrollbars; Files/Peers scroll)
             let body_pad = px_i8(12);
@@ -224,10 +218,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
         });
     });
     let or = outer_resp.response.rect;
-    ui.painter().line_segment(
-        [pos2(or.left(), or.top() + 0.5), pos2(or.right(), or.top() + 0.5)],
-        Stroke::new(1.0, p.border),
-    );
+    crate::theme::paint_h_divider(ui.painter(), or.left(), or.right(), or.top(), p.border);
 }
 
 fn inspector_tab_btn(ui: &mut Ui, p: &crate::theme::Palette, label: &str, active: bool) -> bool {
@@ -393,13 +384,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
 
                         ui.add_space(px(8.0));
                         let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [
-                                pos2(sep_r.left(), sep_r.center().y),
-                                pos2(sep_r.right(), sep_r.center().y),
-                            ],
-                            Stroke::new(1.0, p.border),
-                        );
+                        crate::theme::paint_h_divider(ui.painter(), sep_r.left(), sep_r.right(), sep_r.top(), p.border);
                         ui.add_space(px(6.0));
 
                             let show_sha_btn = task.sha256_hex.is_none()

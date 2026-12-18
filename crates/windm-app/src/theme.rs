@@ -22,6 +22,28 @@ pub fn px_i8(base: i8) -> i8 {
     ((base as f32) * ui_scale()).round().clamp(0.0, 120.0) as i8
 }
 
+/// Paint a crisp pixel-aligned 1px horizontal divider without `epaint` stroke feathering.
+#[inline]
+pub fn paint_h_divider(painter: &egui::Painter, x_min: f32, x_max: f32, y: f32, color: Color32) {
+    let y0 = y.round();
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(x_min.round(), y0), egui::pos2(x_max.round(), y0 + 1.0)),
+        0.0,
+        color,
+    );
+}
+
+/// Paint a crisp pixel-aligned 1px vertical divider without `epaint` stroke feathering.
+#[inline]
+pub fn paint_v_divider(painter: &egui::Painter, x: f32, y_min: f32, y_max: f32, color: Color32) {
+    let x0 = x.round();
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(x0, y_min.round()), egui::pos2(x0 + 1.0, y_max.round())),
+        0.0,
+        color,
+    );
+}
+
 /// Centralized typography scale (integer pixel sizes scaled by Windows `TextScaleFactor`).
 pub mod font_size {
     use super::px;

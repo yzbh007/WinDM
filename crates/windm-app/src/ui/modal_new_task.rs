@@ -43,17 +43,15 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     let has_batch_preview = app.new_task_modal.tab == NewTaskModalTab::Batch && !batch_urls.is_empty();
 
     let modal_w = px(620.0);
-    let mut modal_h = px(358.0);
-    if app.new_task_modal.tab == NewTaskModalTab::Single
-        && matches!(&app.new_task_modal.probe_state, UrlProbeState::Failed(e) if e.len() > 48)
-    {
+    let mut modal_h = px(370.0);
+    if matches!(&app.new_task_modal.probe_state, UrlProbeState::Failed(e) if e.len() > 48) {
         modal_h += px(16.0);
     }
     if app.new_task_modal.use_auth {
         modal_h += px(32.0);
     }
     if has_batch_preview {
-        modal_h += px(84.0);
+        modal_h += px(120.0);
     }
     let modal_pos = egui::pos2(
         screen.center().x - modal_w * 0.5,
@@ -148,7 +146,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 },
             );
 
-            ui.separator();
+            let (sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+            crate::theme::paint_h_divider(ui.painter(), sep_r.left(), sep_r.right(), sep_r.top(), p.border);
 
             // Tab body: compact layout with identical spacing across both tabs
             match app.new_task_modal.tab {
@@ -285,6 +284,18 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         Some("https://example.com/files/pack_*.zip"),
                         None,
                     );
+
+                    if let Some(first_batch) = batch_urls.first()
+                        && is_valid_batch_url(first_batch)
+                    {
+                        if app.new_task_modal.probe_target_url != *first_batch {
+                            app.new_task_modal.probe_target_url = first_batch.clone();
+                            app.new_task_modal.probe_last_edit = Some(Instant::now());
+                            app.new_task_modal.probe_state = UrlProbeState::Idle;
+                        }
+                    } else if !app.new_task_modal.probe_target_url.is_empty() {
+                        app.new_task_modal.reset_probe();
+                    }
 
                     // GroupBox: Replace wildcard (*) with
                     Frame::NONE
@@ -480,7 +491,17 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             }
 
                             if !batch_urls.is_empty() {
-                                ui.separator();
+                                ui.add_space(px(2.0));
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                                crate::theme::paint_h_divider(
+                                    ui.painter(),
+                                    sep_r.left(),
+                                    sep_r.right(),
+                                    sep_r.top(),
+                                    p.border,
+                                );
+                                ui.add_space(px(2.0));
                                 let first = batch_urls.first().cloned().unwrap_or_default();
                                 let second = batch_urls
                                     .get(1)
@@ -491,6 +512,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                 preview_line(ui, &p, &t!("modal_preview_first"), &first);
                                 preview_line(ui, &p, &t!("modal_preview_second"), &second);
                                 preview_line(ui, &p, &t!("modal_preview_last"), &last);
+                                ui.add_space(px(2.0));
+                                render_probe_info_card(app, ui, &p, is_valid_batch_url(&first));
                             }
                         });
                 }
@@ -589,11 +612,21 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
             });
 
-            // Absorb any minor height difference above the bottom button bar so both tabs stay flush
-            let rem_h = (ui.available_height() - px(30.0)).max(0.0);
+            // Absorb any minor height difference above the bottom divider + button bar so both tabs stay flush
+            let rem_h = (ui.available_height() - px(42.0)).max(0.0);
             if rem_h > 0.0 {
                 ui.add_space(rem_h);
             }
+
+            let (footer_sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+            crate::theme::paint_h_divider(
+                ui.painter(),
+                footer_sep_r.left(),
+                footer_sep_r.right(),
+                footer_sep_r.top(),
+                p.border,
+            );
+            ui.add_space(px(2.0));
 
             // Footer buttons
             can_submit = match app.new_task_modal.tab {
@@ -609,7 +642,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     url_ok && probe_ok
                 }
                 NewTaskModalTab::Batch => {
-                    !batch_urls.is_empty() && batch_urls.first().is_some_and(|u| is_valid_batch_url(u))
+                    !batch_urls.is_empty()
+                        && is_valid_batch_url(&batch_urls[0])
+                        && app.new_task_modal.probe_target_url == batch_urls[0]
+                        && matches!(app.new_task_modal.probe_state, UrlProbeState::Ready(_))
                 }
             };
 
@@ -739,6 +775,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         app.toasts
                             .push(format!("{}: {}", t!("toast_skipped_existing"), task.name));
                         continue;
+                    }
+                    if let UrlProbeState::Ready(info) = &app.new_task_modal.probe_state {
+                        task.server_country_code = info.country_code.clone();
+                        task.server_latency_ms = Some(info.latency_ms);
                     }
                     if !start_immediately {
                         task.status = TaskStatus::Paused;

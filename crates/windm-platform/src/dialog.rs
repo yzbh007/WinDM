@@ -133,6 +133,44 @@ pub fn save_file_as(initial_path: &str) -> Option<String> {
     }
 }
 
+/// Sync Windows 11 native title bar dark mode and caption background color via DWM.
+pub fn set_window_titlebar_appearance(hwnd_raw: isize, is_dark: bool, caption_rgb: Option<[u8; 3]>) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{COLORREF, HWND};
+        use windows::Win32::Graphics::Dwm::{
+            DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+        };
+
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let dark_val: i32 = i32::from(is_dark);
+        let color_val: u32 = match caption_rgb {
+            Some([r, g, b]) => u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16),
+            None => DWMWA_COLOR_DEFAULT,
+        };
+        let color_ref = COLORREF(color_val);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const dark_val).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&raw const color_ref).cast(),
+                std::mem::size_of::<COLORREF>() as u32,
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, is_dark, caption_rgb);
+    }
+}
+
 /// Open parent directory or highlight target file in Windows Explorer.
 pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
     let normalized = target_path.replace('/', "\\");

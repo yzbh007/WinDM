@@ -16,15 +16,26 @@ mod ui;
 
 use app::{RenderBackendInfo, WinDmApp};
 
+fn is_software_adapter(info: &eframe::wgpu::AdapterInfo) -> bool {
+    if info.device_type == eframe::wgpu::DeviceType::Cpu {
+        return true;
+    }
+    if info.device_type == eframe::wgpu::DeviceType::Other {
+        let lower = info.name.to_ascii_lowercase();
+        return lower.contains("llvmpipe")
+            || lower.contains("swiftshader")
+            || lower.contains("basic render")
+            || lower.contains("gdi generic")
+            || lower.contains("software");
+    }
+    false
+}
+
 fn detect_render_backend(cc: &eframe::CreationContext<'_>) -> RenderBackendInfo {
     if let Some(render_state) = &cc.wgpu_render_state {
         let info = render_state.adapter.get_info();
         let backend_name = format!("{:?}", info.backend);
-        let is_software = matches!(
-            info.device_type,
-            eframe::wgpu::DeviceType::Cpu | eframe::wgpu::DeviceType::Other
-        );
-        if is_software {
+        if is_software_adapter(&info) {
             return RenderBackendInfo {
                 is_gpu: false,
                 short_label: "CPU (Software)".to_string(),
@@ -52,24 +63,26 @@ fn detect_render_backend(cc: &eframe::CreationContext<'_>) -> RenderBackendInfo 
     }
 }
 
-fn adapter_priority(adapter: &eframe::wgpu::Adapter) -> (u8, u8) {
+fn adapter_priority(adapter: &eframe::wgpu::Adapter) -> (u8, u8, u8) {
     let info = adapter.get_info();
-    // Prefer hardware GPUs over software/virtual rasterizers.
-    let device_rank = match info.device_type {
-        eframe::wgpu::DeviceType::DiscreteGpu => 4,
-        eframe::wgpu::DeviceType::IntegratedGpu => 3,
-        eframe::wgpu::DeviceType::VirtualGpu => 2,
-        eframe::wgpu::DeviceType::Other => 1,
-        eframe::wgpu::DeviceType::Cpu => 0,
-    };
-    // Prefer native/stable backends on Windows (DX12 > OpenGL > Vulkan).
+    // Always prefer hardware GPUs over software/virtual rasterizers.
+    let is_hw = u8::from(!is_software_adapter(&info));
+    // Prefer stable OpenGL on Windows to avoid DX12 swapchain 1-frame line glitches,
+    // falling back to DX12 when hardware OpenGL is unavailable.
     let backend_rank = match info.backend {
-        eframe::wgpu::Backend::Dx12 | eframe::wgpu::Backend::Metal => 4,
-        eframe::wgpu::Backend::Gl => 3,
+        eframe::wgpu::Backend::Gl | eframe::wgpu::Backend::Metal => 4,
+        eframe::wgpu::Backend::Dx12 => 3,
         eframe::wgpu::Backend::Vulkan => 2,
         _ => 1,
     };
-    (device_rank, backend_rank)
+    let device_rank = match info.device_type {
+        eframe::wgpu::DeviceType::DiscreteGpu => 4,
+        eframe::wgpu::DeviceType::IntegratedGpu => 3,
+        eframe::wgpu::DeviceType::Other => 2,
+        eframe::wgpu::DeviceType::VirtualGpu => 1,
+        eframe::wgpu::DeviceType::Cpu => 0,
+    };
+    (is_hw, backend_rank, device_rank)
 }
 
 fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {

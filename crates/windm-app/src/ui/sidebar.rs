@@ -24,10 +24,7 @@ pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
         });
 
     let r = panel_resp.response.rect;
-    ui.painter().line_segment(
-        [pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())],
-        Stroke::new(1.0, p.border),
-    );
+    crate::theme::paint_v_divider(ui.painter(), r.right() - 1.0, r.top(), r.bottom(), p.border);
 }
 
 /// Floating overlay drawer for narrow windows (<1024px): covers the right content area
@@ -76,9 +73,12 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
         });
 
     let r = drawer_resp.response.rect;
-    ctx.layer_painter(drawer_resp.response.layer_id).line_segment(
-        [pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())],
-        Stroke::new(1.0, p.border),
+    crate::theme::paint_v_divider(
+        &ctx.layer_painter(drawer_resp.response.layer_id),
+        r.right() - 1.0,
+        r.top(),
+        r.bottom(),
+        p.border,
     );
 }
 
@@ -142,12 +142,12 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
 
         // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
         let (sep_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().line_segment(
-            [
-                pos2(sep_r.left() - pad_x, sep_r.center().y),
-                pos2(sep_r.right() + pad_x, sep_r.center().y),
-            ],
-            Stroke::new(1.0, p.border),
+        crate::theme::paint_h_divider(
+            ui.painter(),
+            sep_r.left() - pad_x,
+            sep_r.right() + pad_x,
+            sep_r.top(),
+            p.border,
         );
         ui.add_space(px(6.0));
 

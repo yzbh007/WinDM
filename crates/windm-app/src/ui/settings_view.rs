@@ -87,23 +87,23 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             .size(font_size::small())
                                             .color(p.text_muted),
                                     );
-                                    ui.horizontal(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.button(t!("modal_browse_dir").as_ref()).clicked()
+                                            && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
+                                        {
+                                            app.settings.download_dir = dir.clone();
+                                            app.refresh_default_dir_disk();
+                                            app.save_settings();
+                                        }
                                         if ui
                                             .add(
                                                 TextEdit::singleline(&mut app.settings.download_dir)
-                                                    .desired_width((ui.available_width() - px(100.0)).max(px(180.0)))
+                                                    .desired_width(ui.available_width().max(px(180.0)))
                                                     .font(egui::TextStyle::Monospace)
                                                     .align(egui::Align2::LEFT_CENTER),
                                             )
                                             .changed()
                                         {
-                                            app.refresh_default_dir_disk();
-                                            app.save_settings();
-                                        }
-                                        if ui.button(t!("modal_browse_dir").as_ref()).clicked()
-                                            && let Some(dir) = pick_folder(Some(&app.settings.download_dir))
-                                        {
-                                            app.settings.download_dir = dir.clone();
                                             app.refresh_default_dir_disk();
                                             app.save_settings();
                                         }

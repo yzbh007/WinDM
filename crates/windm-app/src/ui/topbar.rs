@@ -39,8 +39,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
 
                 // Brand icon + WinDM + v0.1 badge
                 let (logo_rect, _) = ui.allocate_exact_size(vec2(px(28.0), px(28.0)), Sense::hover());
-                ui.painter()
-                    .rect_filled(logo_rect, CornerRadius::same(8), p.sky_btn);
+                ui.painter().rect_filled(logo_rect, CornerRadius::same(8), p.sky_btn);
                 paint_icon(
                     ui.painter(),
                     egui::Rect::from_center_size(logo_rect.center(), vec2(px(15.0), px(15.0))),
@@ -60,10 +59,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     let ver_galley = ui
                         .painter()
                         .layout_no_wrap("v0.1".to_string(), ver_font, p.text_secondary);
-                    let badge_sz = vec2(
-                        ver_galley.size().x + px(12.0),
-                        ver_galley.size().y + px(4.0),
-                    );
+                    let badge_sz = vec2(ver_galley.size().x + px(12.0), ver_galley.size().y + px(4.0));
                     let (badge_rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
                     if ui.is_rect_visible(badge_rect) {
                         ui.painter()
@@ -95,11 +91,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                 let btn_sz = vec2(px(14.0) + px(7.0) + galley.size().x + px(24.0), action_h);
                 let (btn_rect, btn_resp) = ui.allocate_exact_size(btn_sz, Sense::click());
                 if ui.is_rect_visible(btn_rect) {
-                    let fill = if btn_resp.hovered() {
-                        p.sky_btn_hover
-                    } else {
-                        p.sky_btn
-                    };
+                    let fill = if btn_resp.hovered() { p.sky_btn_hover } else { p.sky_btn };
                     ui.painter().rect_filled(btn_rect, CornerRadius::same(8), fill);
                     let plus_rect = egui::Rect::from_center_size(
                         egui::pos2(btn_rect.left() + px(16.0), btn_rect.center().y),
@@ -112,10 +104,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                         Color32::WHITE,
                     );
                 }
-                if btn_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     app.open_new_task_modal();
                 }
 
@@ -224,8 +213,6 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
         });
 
     let r = panel_resp.response.rect;
-    ui.painter().line_segment(
-        [egui::pos2(r.left(), r.bottom() - 0.5), egui::pos2(r.right(), r.bottom() - 0.5)],
-        Stroke::new(1.0, p.border),
-    );
+    crate::theme::paint_h_divider(ui.painter(), r.left(), r.right(), r.top(), p.border);
+    crate::theme::paint_h_divider(ui.painter(), r.left(), r.right(), r.bottom() - 1.0, p.border);
 }

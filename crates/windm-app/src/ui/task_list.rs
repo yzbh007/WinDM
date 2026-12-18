@@ -62,10 +62,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
             );
         });
     let sr = sub_resp.response.rect;
-    ui.painter().line_segment(
-        [pos2(sr.left(), sr.bottom() - 0.5), pos2(sr.right(), sr.bottom() - 0.5)],
-        Stroke::new(1.0, p.border),
-    );
+    crate::theme::paint_h_divider(ui.painter(), sr.left(), sr.right(), sr.bottom() - 1.0, p.border);
 
     // 2. Reserve bottom area for inspector if open
     let inspector_h = if app.inspector_open { layout::inspector_height() } else { 0.0 };
@@ -227,6 +224,23 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
 
     if icon_text_btn(
         ui,
+        Icon::Eraser,
+        &t!("action_clear_downloading"),
+        p.rose,
+        Color32::TRANSPARENT,
+        p.alpha(p.rose, 28),
+    ) {
+        let filter = app.sub_status_filter;
+        let count = app.tasks.iter().filter(|t| filter.matches(t.status)).count();
+        if count == 0 {
+            app.toasts.push(t!("toast_no_downloading").as_ref());
+        } else {
+            app.delete_modal = DeleteConfirmState::ClearDownloading { count, filter };
+        }
+    }
+
+    if icon_text_btn(
+        ui,
         Icon::Refresh,
         &t!("action_retry_all"),
         p.text_secondary,
@@ -318,16 +332,18 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         Color32::TRANSPARENT,
         p.alpha(p.rose, 32),
     ) {
+        let filter = app.completed_proto_filter;
         let count = app
             .tasks
             .iter()
-            .filter(|t| t.status == TaskStatus::Completed)
+            .filter(|t| t.status == TaskStatus::Completed && filter.matches(t.proto))
             .count();
         if count == 0 {
             app.toasts.push(t!("toast_no_completed").as_ref());
         } else {
             app.delete_modal = DeleteConfirmState::ClearCompleted {
                 count,
+                filter,
                 delete_local_files: app.settings.delete_local_file_default,
             };
         }
@@ -472,21 +488,6 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                         |ui| {
                             ui.spacing_mut().item_spacing.x = item_gap;
                             let btn_sz = vec2(px(24.0), px(24.0));
-                            if !app.inspector_open
-                                && icon_button(
-                                    ui,
-                                    Icon::PanelBottom,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.sky,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("action_inspector"),
-                                )
-                                .clicked()
-                            {
-                                pending_action = Some(RowAction::SelectAndOpenInspector(task_id.clone()));
-                            }
                             match task.status {
                                 TaskStatus::Active => {
                                     if icon_button(
@@ -690,6 +691,21 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         }
                                     }
                                 }
+                            }
+                            if !app.inspector_open
+                                && icon_button(
+                                    ui,
+                                    Icon::PanelBottom,
+                                    btn_sz,
+                                    p.text_muted,
+                                    p.sky,
+                                    Color32::TRANSPARENT,
+                                    p.bg_elevated,
+                                    &t!("action_inspector"),
+                                )
+                                .clicked()
+                            {
+                                pending_action = Some(RowAction::SelectAndOpenInspector(task_id.clone()));
                             }
 
                             // Remaining left space: [Drag Handle] + [Proto/Status Badges + Filename]

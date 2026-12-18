@@ -220,6 +220,18 @@ pub enum DownloadingStatusFilter {
     Failed,
 }
 
+impl DownloadingStatusFilter {
+    pub fn matches(self, status: TaskStatus) -> bool {
+        match self {
+            Self::All => status.is_downloading_view(),
+            Self::Active => status == TaskStatus::Active,
+            Self::Queued => status == TaskStatus::Queued,
+            Self::Paused => status == TaskStatus::Paused,
+            Self::Failed => status == TaskStatus::Failed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletedProtoFilter {
     All,
@@ -227,6 +239,18 @@ pub enum CompletedProtoFilter {
     Ftp,
     Bt,
     Magnet,
+}
+
+impl CompletedProtoFilter {
+    pub fn matches(self, proto: Protocol) -> bool {
+        match self {
+            Self::All => true,
+            Self::Http => proto == Protocol::Http,
+            Self::Ftp => proto == Protocol::Ftp,
+            Self::Bt => proto == Protocol::Bt,
+            Self::Magnet => proto == Protocol::Magnet,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

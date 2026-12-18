@@ -1,4 +1,4 @@
-use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, vec2};
+use egui::{CornerRadius, Frame, Margin, RichText, Sense, vec2};
 use rust_i18n::t;
 
 use crate::app::WinDmApp;
@@ -98,10 +98,7 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
         });
 
     let r = panel_resp.response.rect;
-    ui.painter().line_segment(
-        [egui::pos2(r.left(), r.top() + 0.5), egui::pos2(r.right(), r.top() + 0.5)],
-        Stroke::new(1.0, p.border),
-    );
+    crate::theme::paint_h_divider(ui.painter(), r.left(), r.right(), r.top(), p.border);
 }
 
 fn format_limit_kb(kb: u32) -> String {

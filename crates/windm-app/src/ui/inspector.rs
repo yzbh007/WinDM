@@ -3,6 +3,7 @@ use rust_i18n::t;
 use windm_core::{BucketState, InspectorTab, Protocol, Task, TaskStatus, format_size_mb};
 
 use crate::app::WinDmApp;
+use crate::icons::{country_display_name, paint_country_flag};
 use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
@@ -336,7 +337,12 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                         let rows = slots.div_ceil(cols);
                         let cell_gap = px(3.0);
                         let meta_row_h = ui.text_style_height(&egui::TextStyle::Small).max(px(18.0));
-                        let footer_h = px(8.0) + 1.0 + px(6.0) + meta_row_h + px(4.0) + meta_row_h;
+                        let has_url = !task.url.is_empty();
+                        let row_gap = px(3.0);
+                        let mut footer_h = px(8.0) + 1.0 + px(6.0) + meta_row_h + row_gap + meta_row_h;
+                        if has_url {
+                            footer_h += row_gap + meta_row_h;
+                        }
                         let avail_grid_h = (inner_h - header_h - px(8.0) - footer_h).max(px(16.0));
                         let cell_h = ((avail_grid_h - (rows.saturating_sub(1)) as f32 * cell_gap) / rows as f32)
                             .clamp(2.0, px(14.0));
@@ -383,7 +389,10 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                 vec2(inner_w, meta_row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
+                                    let has_server =
+                                        task.server_country_code.is_some() || task.server_latency_ms.is_some();
                                     let btn_reserve = if show_sha_btn { px(110.0) } else { 0.0 };
+                                    let server_reserve = if has_server { px(220.0) } else { 0.0 };
                                     let meta_text = format!(
                                         "{}: {}   {}: {}",
                                         t!("inspector_proto"),
@@ -392,7 +401,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                         task.hash_algo
                                     );
                                     ui.scope(|ui| {
-                                        ui.set_max_width((inner_w - btn_reserve).max(120.0));
+                                        ui.set_max_width((inner_w - btn_reserve - server_reserve).max(120.0));
                                         let resp = ui.add(
                                             egui::Label::new(
                                                 RichText::new(meta_text)
@@ -406,6 +415,47 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                             resp.on_hover_text(format!("SHA-256: {hex}"));
                                         }
                                     });
+
+                                    if has_server {
+                                        ui.add_space(px(12.0));
+                                        ui.label(
+                                            RichText::new(format!("{}:", t!("modal_server")))
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                        );
+                                        if let Some(code) = &task.server_country_code {
+                                            let (flag_r, _) =
+                                                ui.allocate_exact_size(vec2(px(18.0), px(12.0)), Sense::hover());
+                                            paint_country_flag(ui.painter(), flag_r, code, p.border);
+                                            let cname = country_display_name(code, app.settings.language);
+                                            ui.label(
+                                                RichText::new(cname)
+                                                    .size(font_size::small())
+                                                    .color(p.text_primary),
+                                            );
+                                        }
+                                        if let Some(latency_ms) = task.server_latency_ms {
+                                            let (tier_key, tier_color) = if latency_ms < 80 {
+                                                ("modal_latency_near", p.emerald)
+                                            } else if latency_ms < 220 {
+                                                ("modal_latency_medium", p.amber)
+                                            } else {
+                                                ("modal_latency_far", p.rose)
+                                            };
+                                            let latency_text = format!(
+                                                "· {} {} {}（{}）",
+                                                t!("modal_latency_approx"),
+                                                latency_ms,
+                                                t!("modal_latency_ms"),
+                                                t!(tier_key)
+                                            );
+                                            ui.label(
+                                                RichText::new(latency_text)
+                                                    .size(font_size::small())
+                                                    .color(tier_color),
+                                            );
+                                        }
+                                    }
 
                                     if show_sha_btn {
                                         ui.add_space(px(8.0));
@@ -431,7 +481,26 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                     }
                                 },
                             );
-                            ui.add_space(px(4.0));
+                            if has_url {
+                                ui.add_space(row_gap);
+                                ui.allocate_ui_with_layout(
+                                    vec2(inner_w, meta_row_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{}: {}", t!("inspector_url"), task.url))
+                                                    .monospace()
+                                                    .size(font_size::small())
+                                                    .color(p.text_muted),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&task.url);
+                                    },
+                                );
+                            }
+                            ui.add_space(row_gap);
                             ui.allocate_ui_with_layout(
                                 vec2(inner_w, meta_row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),

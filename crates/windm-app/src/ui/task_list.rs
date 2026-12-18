@@ -107,15 +107,15 @@ fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
     let failed = app.tasks.iter().filter(|t| t.status == TaskStatus::Failed).count();
 
     let pills = [
-        (DownloadingStatusFilter::All, t!("filter_all"), all),
-        (DownloadingStatusFilter::Active, t!("filter_active"), active),
-        (DownloadingStatusFilter::Queued, t!("filter_queued"), queued),
-        (DownloadingStatusFilter::Paused, t!("filter_paused"), paused),
-        (DownloadingStatusFilter::Failed, t!("filter_failed"), failed),
+        (DownloadingStatusFilter::All, t!("filter_all"), all, None),
+        (DownloadingStatusFilter::Active, t!("filter_active"), active, None),
+        (DownloadingStatusFilter::Queued, t!("filter_queued"), queued, None),
+        (DownloadingStatusFilter::Paused, t!("filter_paused"), paused, Some(p.amber)),
+        (DownloadingStatusFilter::Failed, t!("filter_failed"), failed, Some(p.rose)),
     ];
 
-    for (key, label, count) in pills {
-        if filter_pill(ui, app, label.as_ref(), count, app.sub_status_filter == key) {
+    for (key, label, count, count_color) in pills {
+        if filter_pill(ui, app, label.as_ref(), count, app.sub_status_filter == key, count_color) {
             app.sub_status_filter = key;
         }
     }
@@ -151,18 +151,40 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
     ];
 
     for (key, label, count) in pills {
-        if filter_pill(ui, app, label.as_ref(), count, app.completed_proto_filter == key) {
+        if filter_pill(ui, app, label.as_ref(), count, app.completed_proto_filter == key, None) {
             app.completed_proto_filter = key;
         }
     }
 }
 
-fn filter_pill(ui: &mut Ui, app: &WinDmApp, label: &str, count: usize, active: bool) -> bool {
+fn filter_pill(
+    ui: &mut Ui,
+    app: &WinDmApp,
+    label: &str,
+    count: usize,
+    active: bool,
+    count_color: Option<Color32>,
+) -> bool {
     let p = app.palette();
-    let text = format!("{label}  {count}");
     let font = egui::FontId::proportional(font_size::small());
-    let fg = if active { Color32::WHITE } else { p.text_secondary };
-    let galley = ui.painter().layout_no_wrap(text, font, fg);
+    let label_fg = if active { Color32::WHITE } else { p.text_secondary };
+    let num_fg = if active {
+        Color32::WHITE
+    } else {
+        count_color.unwrap_or(p.text_secondary)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{label}  "),
+        0.0,
+        egui::TextFormat::simple(font.clone(), label_fg),
+    );
+    job.append(
+        &count.to_string(),
+        0.0,
+        egui::TextFormat::simple(font, num_fg),
+    );
+    let galley = ui.painter().layout_job(job);
     let desired = vec2(galley.size().x + px(18.0), px(25.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
@@ -192,7 +214,7 @@ fn filter_pill(ui: &mut Ui, app: &WinDmApp, label: &str, count: usize, active: b
         ui.painter().galley(
             pos2(rect.left() + px(9.0), rect.center().y - galley.size().y * 0.5),
             galley,
-            fg,
+            label_fg,
         );
     }
 
@@ -422,7 +444,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             Stroke::new(1.0, p.border)
         };
 
-        let mut body_rect = egui::Rect::NOTHING;
+        let mut title_rect = egui::Rect::NOTHING;
+        let mut lower_rect = egui::Rect::NOTHING;
         let frame_resp = Frame::NONE
             .fill(if is_dragged { p.alpha(p.sky_btn, 28) } else { card_fill })
             .stroke(card_stroke)
@@ -436,76 +459,311 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                 let item_gap = px(6.0);
                 let grip_alloc_w = px(14.0);
                 let grip_total_w = if can_drag { grip_alloc_w + item_gap } else { 0.0 };
-                let extra_insp_w = if !app.inspector_open { px(28.0) } else { 0.0 };
-                let actions_width = match task.status {
-                    TaskStatus::Queued => px(86.0),
-                    TaskStatus::Completed if task.proto.is_p2p() && !is_missing => px(86.0),
-                    _ => px(56.0),
-                } + extra_insp_w;
-                let body_width = (row_w - grip_total_w - actions_width - item_gap).max(80.0);
+                let lower_width = (row_w - grip_total_w).max(80.0);
 
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-                    ui.spacing_mut().item_spacing.x = item_gap;
-                    // Left Drag Handle (aligned on the top row with badge, title, and action buttons)
-                    if can_drag {
-                        let (grip_rect, grip_resp) =
-                            ui.allocate_exact_size(vec2(grip_alloc_w, top_row_h), Sense::drag());
-                        let grip_color = if grip_resp.hovered() || is_dragged {
-                            p.sky
-                        } else if card_hovered {
-                            p.text_secondary
-                        } else {
-                            p.alpha(p.text_muted, 110)
-                        };
-                        paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(grip_rect.center(), vec2(px(13.0), px(13.0))),
-                            Icon::GripVertical,
-                            grip_color,
-                        );
-                        if grip_resp.drag_started() {
-                            app.dragging_task_id = Some(task_id.clone());
-                        }
-                        grip_resp
-                            .on_hover_cursor(egui::CursorIcon::Grab)
-                            .on_hover_text(t!("task_drag_tooltip").as_ref());
-                    }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Middle content (fixed body_width, natural vertical height)
-                    let body_resp = ui.allocate_ui_with_layout(
-                        vec2(body_width, 0.0),
-                        egui::Layout::top_down(egui::Align::LEFT),
+                    // Row 1: [Drag Handle] + [Proto/Status Badges + Filename] + [Action Buttons (flush right)]
+                    ui.allocate_ui_with_layout(
+                        vec2(row_w, top_row_h),
+                        egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            ui.set_max_width(body_width);
-                            ui.spacing_mut().interact_size.y = 0.0;
-                            // Row 1: Proto badge + Filename + Missing badge (fixed height to align with grip & actions)
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.allocate_ui_with_layout(
-                                vec2(body_width, top_row_h),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = px(8.0);
-                                    proto_badge(ui, &p, task.proto);
-                                    let mut name_rt = RichText::new(&task.name).size(font_size::body()).strong();
-                                    if is_missing {
-                                        name_rt = name_rt.strikethrough().color(p.text_muted);
-                                    } else {
-                                        name_rt = name_rt.color(p.text_primary);
+                            ui.spacing_mut().item_spacing.x = item_gap;
+                            let btn_sz = vec2(px(24.0), px(24.0));
+                            if !app.inspector_open
+                                && icon_button(
+                                    ui,
+                                    Icon::PanelBottom,
+                                    btn_sz,
+                                    p.text_muted,
+                                    p.sky,
+                                    Color32::TRANSPARENT,
+                                    p.bg_elevated,
+                                    &t!("action_inspector"),
+                                )
+                                .clicked()
+                            {
+                                pending_action = Some(RowAction::SelectAndOpenInspector(task_id.clone()));
+                            }
+                            match task.status {
+                                TaskStatus::Active => {
+                                    if icon_button(
+                                        ui,
+                                        Icon::X,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.rose,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_cancel"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
                                     }
-                                    ui.add(egui::Label::new(name_rt).truncate());
-
-                                    if is_missing {
-                                        inline_badge(
+                                    if icon_button(
+                                        ui,
+                                        Icon::Pause,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.amber,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_pause"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::Pause(task_id.clone()));
+                                    }
+                                }
+                                TaskStatus::Queued => {
+                                    if icon_button(
+                                        ui,
+                                        Icon::X,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.rose,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_cancel"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::Pause,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.amber,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_pause"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::Pause(task_id.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::ArrowUpToLine,
+                                        btn_sz,
+                                        p.sky,
+                                        p.sky,
+                                        p.alpha(p.sky_btn, 32),
+                                        p.alpha(p.sky_btn, 64),
+                                        &t!("row_prioritize"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::Prioritize(task_id.clone()));
+                                    }
+                                }
+                                TaskStatus::Paused => {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.rose,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_remove"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::Play,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.sky,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_resume"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::Resume(task_id.clone()));
+                                    }
+                                }
+                                TaskStatus::Failed => {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.rose,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_remove"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::Refresh,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.sky,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_retry"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::Resume(task_id.clone()));
+                                    }
+                                }
+                                TaskStatus::Completed => {
+                                    let del_tip = t!("row_remove");
+                                    if icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.rose,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &del_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::DeleteCompleted(task_id.clone()));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::FolderOpen,
+                                        btn_sz,
+                                        p.text_muted,
+                                        p.sky,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        &t!("row_open_folder"),
+                                    )
+                                    .clicked()
+                                    {
+                                        pending_action = Some(RowAction::OpenFolder(task_id.clone()));
+                                    }
+                                    if task.proto.is_p2p() && !is_missing {
+                                        let seed_tip = if task.seeding {
+                                            t!("row_stop_seed")
+                                        } else {
+                                            t!("row_start_seed")
+                                        };
+                                        let seed_col = if task.seeding { p.emerald } else { p.text_muted };
+                                        if icon_button(
                                             ui,
-                                            t!("task_file_missing").as_ref(),
-                                            egui::FontId::proportional(px(10.0)),
-                                            p.rose,
-                                            p.alpha(p.rose, 36),
-                                            Some(Stroke::new(1.0, p.alpha(p.rose, 90))),
-                                        );
+                                            Icon::ArrowUpCircle,
+                                            btn_sz,
+                                            seed_col,
+                                            p.emerald,
+                                            Color32::TRANSPARENT,
+                                            p.bg_elevated,
+                                            &seed_tip,
+                                        )
+                                        .clicked()
+                                        {
+                                            pending_action = Some(RowAction::ToggleSeed(task_id.clone()));
+                                        }
                                     }
-                                },
-                            );
+                                }
+                            }
+
+                            // Remaining left space: [Drag Handle] + [Proto/Status Badges + Filename]
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = item_gap;
+                                if can_drag {
+                                    let (grip_rect, grip_resp) =
+                                        ui.allocate_exact_size(vec2(grip_alloc_w, top_row_h), Sense::drag());
+                                    let grip_color = if grip_resp.hovered() || is_dragged {
+                                        p.sky
+                                    } else if card_hovered {
+                                        p.text_secondary
+                                    } else {
+                                        p.alpha(p.text_muted, 110)
+                                    };
+                                    paint_icon(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(grip_rect.center(), vec2(px(13.0), px(13.0))),
+                                        Icon::GripVertical,
+                                        grip_color,
+                                    );
+                                    if grip_resp.drag_started() {
+                                        app.dragging_task_id = Some(task_id.clone());
+                                    }
+                                    grip_resp
+                                        .on_hover_cursor(egui::CursorIcon::Grab)
+                                        .on_hover_text(t!("task_drag_tooltip").as_ref());
+                                }
+
+                                let rem_title_w = ui.available_width().max(80.0);
+                                let title_resp = ui.allocate_ui_with_layout(
+                                    vec2(rem_title_w, top_row_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(rem_title_w);
+                                        ui.spacing_mut().interact_size.y = 0.0;
+                                        ui.spacing_mut().item_spacing.x = px(8.0);
+                                        proto_badge(ui, &p, task.proto);
+                                        match task.status {
+                                            TaskStatus::Paused => {
+                                                status_badge(ui, &p, t!("filter_paused").as_ref(), p.amber);
+                                            }
+                                            TaskStatus::Failed => {
+                                                status_badge(ui, &p, t!("filter_failed").as_ref(), p.rose);
+                                            }
+                                            TaskStatus::Completed => {
+                                                status_badge(ui, &p, t!("sidebar_completed").as_ref(), p.emerald);
+                                            }
+                                            TaskStatus::Active | TaskStatus::Queued => {}
+                                        }
+                                        let mut name_rt = RichText::new(&task.name).size(font_size::body()).strong();
+                                        if is_missing {
+                                            name_rt = name_rt.strikethrough().color(p.text_muted);
+                                        } else {
+                                            name_rt = name_rt.color(p.text_primary);
+                                        }
+                                        ui.add(egui::Label::new(name_rt).truncate());
+
+                                        if is_missing {
+                                            inline_badge(
+                                                ui,
+                                                t!("task_file_missing").as_ref(),
+                                                egui::FontId::proportional(px(10.0)),
+                                                p.rose,
+                                                p.alpha(p.rose, 36),
+                                                Some(Stroke::new(1.0, p.alpha(p.rose, 90))),
+                                            );
+                                        }
+                                    },
+                                );
+                                title_rect = title_resp.response.rect;
+                            });
+                        },
+                    );
+
+                    // Lower rows (Progress bar + Metadata + Error) span all the way to the card's right edge
+                    let lower_resp = ui.allocate_ui_with_layout(
+                        vec2(row_w, 0.0),
+                        egui::Layout::left_to_right(egui::Align::TOP),
+                        |ui| {
+                            if grip_total_w > 0.0 {
+                                ui.add_space(grip_total_w);
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2(lower_width, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.set_max_width(lower_width);
+                                    ui.spacing_mut().interact_size.y = 0.0;
+                                    ui.spacing_mut().item_spacing.y = 0.0;
 
                             // Row 2: Progress bar (for non-completed tasks)
                             let pct = task.progress_pct();
@@ -551,6 +809,17 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                             .size(meta_size)
                                             .color(p.text_secondary),
                                     );
+                                    if let Some(ts) = task.completed_at {
+                                        let time_str = windm_platform::format_local_timestamp(ts);
+                                        if !time_str.is_empty() {
+                                            ui.label(
+                                                RichText::new(time_str)
+                                                    .monospace()
+                                                    .size(meta_size)
+                                                    .color(p.text_muted),
+                                            );
+                                        }
+                                    }
                                 } else {
                                     ui.label(
                                         RichText::new(format!(
@@ -623,23 +892,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 None,
                                             );
                                         }
-                                        TaskStatus::Paused => {
-                                            ui.label(
-                                                RichText::new(t!("task_status_paused").as_ref())
-                                                    .monospace()
-                                                    .size(meta_size)
-                                                    .color(p.amber),
-                                            );
-                                        }
-                                        TaskStatus::Failed => {
-                                            ui.label(
-                                                RichText::new(t!("task_status_failed_default").as_ref())
-                                                    .monospace()
-                                                    .strong()
-                                                    .size(meta_size)
-                                                    .color(p.rose),
-                                            );
-                                        }
+                                        TaskStatus::Paused | TaskStatus::Failed => {}
                                         TaskStatus::Completed => {
                                             ui.label(
                                                 RichText::new(format!(
@@ -689,234 +942,25 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     .wrap(),
                                 );
                             }
+                                },
+                            );
                         },
                     );
-                    body_rect = body_resp.response.rect;
-
-                    // Right-side per-status action buttons (aligned on the top row)
-                    ui.allocate_ui_with_layout(
-                        vec2(actions_width, top_row_h),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                        let btn_sz = vec2(px(24.0), px(24.0));
-                        match task.status {
-                            TaskStatus::Active => {
-                                if icon_button(
-                                    ui,
-                                    Icon::X,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.rose,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_cancel"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::Pause,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.amber,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_pause"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::Pause(task_id.clone()));
-                                }
-                            }
-                            TaskStatus::Queued => {
-                                if icon_button(
-                                    ui,
-                                    Icon::X,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.rose,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_cancel"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::Pause,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.amber,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_pause"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::Pause(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::ArrowUpToLine,
-                                    btn_sz,
-                                    p.sky,
-                                    p.sky,
-                                    p.alpha(p.sky_btn, 32),
-                                    p.alpha(p.sky_btn, 64),
-                                    &t!("row_prioritize"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::Prioritize(task_id.clone()));
-                                }
-                            }
-                            TaskStatus::Paused => {
-                                if icon_button(
-                                    ui,
-                                    Icon::Trash,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.rose,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_remove"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::Play,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.sky,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_resume"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::Resume(task_id.clone()));
-                                }
-                            }
-                            TaskStatus::Failed => {
-                                if icon_button(
-                                    ui,
-                                    Icon::Trash,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.rose,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_remove"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::RemoveIncomplete(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::Refresh,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.sky,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_retry"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::Resume(task_id.clone()));
-                                }
-                            }
-                            TaskStatus::Completed => {
-                                let del_tip = t!("row_remove");
-                                if icon_button(
-                                    ui,
-                                    Icon::Trash,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.rose,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &del_tip,
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::DeleteCompleted(task_id.clone()));
-                                }
-                                if icon_button(
-                                    ui,
-                                    Icon::FolderOpen,
-                                    btn_sz,
-                                    p.text_muted,
-                                    p.sky,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    &t!("row_open_folder"),
-                                )
-                                .clicked()
-                                {
-                                    pending_action = Some(RowAction::OpenFolder(task_id.clone()));
-                                }
-                                if task.proto.is_p2p() && !is_missing {
-                                    let seed_tip = if task.seeding {
-                                        t!("row_stop_seed")
-                                    } else {
-                                        t!("row_start_seed")
-                                    };
-                                    let seed_col = if task.seeding { p.emerald } else { p.text_muted };
-                                    if icon_button(
-                                        ui,
-                                        Icon::ArrowUpCircle,
-                                        btn_sz,
-                                        seed_col,
-                                        p.emerald,
-                                        Color32::TRANSPARENT,
-                                        p.bg_elevated,
-                                        &seed_tip,
-                                    )
-                                    .clicked()
-                                    {
-                                        pending_action = Some(RowAction::ToggleSeed(task_id.clone()));
-                                    }
-                                }
-                            }
-                        }
-                        if !app.inspector_open
-                            && icon_button(
-                                ui,
-                                Icon::PanelBottom,
-                                btn_sz,
-                                p.text_muted,
-                                p.sky,
-                                Color32::TRANSPARENT,
-                                p.bg_elevated,
-                                &t!("action_inspector"),
-                            )
-                            .clicked()
-                        {
-                            pending_action = Some(RowAction::SelectAndOpenInspector(task_id.clone()));
-                        }
-                        },
-                    );
+                    lower_rect = lower_resp.response.rect;
                 });
             });
 
-        // Row click ONLY covers middle body_rect so it NEVER steals clicks from action buttons or drag handle!
+        // Row click ONLY covers title_rect and lower_rect so it NEVER steals clicks from action buttons or drag handle!
         let card_rect = frame_resp.response.rect;
         ui.ctx().memory_mut(|m| m.data.insert_temp(card_id, card_rect));
-        if body_rect.is_positive() {
-            let row_sense = ui
-                .interact(body_rect, card_id.with("click"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if row_sense.clicked() && pending_action.is_none() && app.dragging_task_id.is_none() {
-                pending_action = Some(RowAction::Select(task_id.clone()));
+        for (suffix, click_rect) in [("click_top", title_rect), ("click_body", lower_rect)] {
+            if click_rect.is_positive() {
+                let row_sense = ui
+                    .interact(click_rect, card_id.with(suffix), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if row_sense.clicked() && pending_action.is_none() && app.dragging_task_id.is_none() {
+                    pending_action = Some(RowAction::Select(task_id.clone()));
+                }
             }
         }
 
@@ -1093,6 +1137,17 @@ fn inline_badge(
     }
 }
 
+fn status_badge(ui: &mut Ui, p: &crate::theme::Palette, label: &str, color: Color32) {
+    inline_badge(
+        ui,
+        label,
+        egui::FontId::monospace(px(10.0)),
+        color,
+        p.alpha(color, 34),
+        Some(Stroke::new(1.0, p.alpha(color, 85))),
+    );
+}
+
 pub fn proto_badge(ui: &mut Ui, p: &crate::theme::Palette, proto: Protocol) {
     let color = p.proto_color(proto);
     let label = match proto {
@@ -1101,12 +1156,5 @@ pub fn proto_badge(ui: &mut Ui, p: &crate::theme::Palette, proto: Protocol) {
         Protocol::Bt => t!("proto_bt"),
         Protocol::Magnet => t!("proto_magnet"),
     };
-    inline_badge(
-        ui,
-        label.as_ref(),
-        egui::FontId::monospace(px(10.0)),
-        color,
-        p.alpha(color, 34),
-        Some(Stroke::new(1.0, p.alpha(color, 85))),
-    );
+    status_badge(ui, p, label.as_ref(), color);
 }

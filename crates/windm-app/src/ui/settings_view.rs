@@ -321,7 +321,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(
-                                                    RichText::new(format!("{} MB/s", app.settings.down_limit_mb))
+                                                    RichText::new(format!("{} KB/s", app.settings.down_limit_kb))
                                                         .monospace()
                                                         .size(font_size::monospace())
                                                         .color(p.sky),
@@ -335,13 +335,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             if ui
                                                 .add_enabled(
                                                     app.settings.down_limit_on,
-                                                    Slider::new(&mut app.settings.down_limit_mb, 5..=200)
-                                                        .step_by(5.0)
+                                                    Slider::new(&mut app.settings.down_limit_kb, 60..=51200)
+                                                        .step_by(1.0)
                                                         .trailing_fill(true)
                                                         .show_value(false),
                                                 )
                                                 .changed()
                                             {
+                                                app.settings.down_limit_kb = app.settings.down_limit_kb.clamp(60, 51200);
                                                 limit_changed = true;
                                             }
                                         });
@@ -361,7 +362,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(
-                                                    RichText::new(format!("{} MB/s", app.settings.up_limit_mb))
+                                                    RichText::new(format!("{} KB/s", app.settings.up_limit_kb))
                                                         .monospace()
                                                         .size(font_size::monospace())
                                                         .color(p.violet),
@@ -375,13 +376,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             if ui
                                                 .add_enabled(
                                                     app.settings.up_limit_on,
-                                                    Slider::new(&mut app.settings.up_limit_mb, 1..=50)
+                                                    Slider::new(&mut app.settings.up_limit_kb, 30..=2048)
                                                         .step_by(1.0)
                                                         .trailing_fill(true)
                                                         .show_value(false),
                                                 )
                                                 .changed()
                                             {
+                                                app.settings.up_limit_kb = app.settings.up_limit_kb.clamp(30, 2048);
                                                 limit_changed = true;
                                             }
                                         });

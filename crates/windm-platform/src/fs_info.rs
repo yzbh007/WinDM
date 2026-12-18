@@ -98,3 +98,38 @@ pub fn disk_free_space_for_path(path: &str) -> DiskSpaceInfo {
 
     DiskSpaceInfo::unknown(drive)
 }
+
+/// Format a Unix timestamp (seconds since 1970-01-01 UTC) in the local system timezone
+/// as `YYYY-MM-DD HH:MM:SS`.
+pub fn format_local_timestamp(unix_secs: i64) -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+        use windows::Win32::System::Time::FileTimeToSystemTime;
+
+        // Windows FILETIME counts 100-ns intervals since 1601-01-01 UTC.
+        const UNIX_TO_FILETIME_SECS: i64 = 11_644_473_600;
+        let ticks = (unix_secs.saturating_add(UNIX_TO_FILETIME_SECS)).saturating_mul(10_000_000);
+        if ticks >= 0 {
+            let utc_ft = FILETIME {
+                dwLowDateTime: (ticks as u64 & 0xFFFF_FFFF) as u32,
+                dwHighDateTime: ((ticks as u64 >> 32) & 0xFFFF_FFFF) as u32,
+            };
+            let mut local_ft = FILETIME::default();
+            let mut st = SYSTEMTIME::default();
+            unsafe {
+                if FileTimeToLocalFileTime(&utc_ft, &mut local_ft).is_ok()
+                    && FileTimeToSystemTime(&local_ft, &mut st).is_ok()
+                {
+                    return format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+                    );
+                }
+            }
+        }
+    }
+    let _ = unix_secs;
+    String::new()
+}

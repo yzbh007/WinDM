@@ -123,6 +123,12 @@ pub struct Task {
     #[serde(default)]
     pub auth_pass: String,
     #[serde(default)]
+    pub server_country_code: Option<String>,
+    #[serde(default)]
+    pub server_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
+    #[serde(default)]
     pub segments: Vec<SegmentState>,
     pub file_missing: bool,
     pub seeding: bool,
@@ -161,6 +167,9 @@ impl Default for Task {
             use_auth: false,
             auth_user: String::new(),
             auth_pass: String::new(),
+            server_country_code: None,
+            server_latency_ms: None,
+            completed_at: None,
             segments: Vec::new(),
             file_missing: false,
             seeding: false,

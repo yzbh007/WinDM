@@ -100,9 +100,11 @@ pub struct AppSettings {
     pub max_up_tasks: usize,
     pub default_threads: u8,
     pub down_limit_on: bool,
-    pub down_limit_mb: u32,
+    #[serde(default = "default_down_limit_kb")]
+    pub down_limit_kb: u32,
     pub up_limit_on: bool,
-    pub up_limit_mb: u32,
+    #[serde(default = "default_up_limit_kb")]
+    pub up_limit_kb: u32,
     pub auto_resume: bool,
     pub sound_notify: bool,
     #[serde(default = "default_true")]
@@ -122,6 +124,14 @@ pub struct AppSettings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_down_limit_kb() -> u32 {
+    10240
+}
+
+fn default_up_limit_kb() -> u32 {
+    1024
 }
 
 pub fn default_clipboard_file_types() -> String {
@@ -145,9 +155,9 @@ impl AppSettings {
             max_up_tasks: 3,
             default_threads: 8,
             down_limit_on: false,
-            down_limit_mb: 80,
+            down_limit_kb: default_down_limit_kb(),
             up_limit_on: false,
-            up_limit_mb: 10,
+            up_limit_kb: default_up_limit_kb(),
             auto_resume: true,
             sound_notify: true,
             clipboard_monitor: true,

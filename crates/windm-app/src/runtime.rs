@@ -147,7 +147,7 @@ impl EngineRuntime {
 
     pub fn sync_rate_limit(&self, settings: &AppSettings) {
         let bps = if settings.down_limit_on {
-            u64::from(settings.down_limit_mb) * 1024 * 1024
+            u64::from(settings.down_limit_kb) * 1024
         } else {
             0
         };
@@ -704,6 +704,7 @@ impl EngineRuntime {
                         if snapshot.finished && t.status != TaskStatus::Completed {
                             self.running.remove(&task_id);
                             t.status = TaskStatus::Completed;
+                            t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;
                             t.seeding = true;
                             t.file_missing = false;
@@ -732,6 +733,7 @@ impl EngineRuntime {
                         t.sha256_hex = None;
                         t.hash_algo = rust_i18n::t!("hash_unverified").into_owned();
                         t.status = TaskStatus::Completed;
+                        t.completed_at = Some(now_unix_secs());
                         t.file_missing = false;
                         t.connections.clear();
                         t.buckets = vec![BucketState::Done; t.buckets.len().max(1)];
@@ -878,4 +880,11 @@ impl EngineRuntime {
         }
         out
     }
+}
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }

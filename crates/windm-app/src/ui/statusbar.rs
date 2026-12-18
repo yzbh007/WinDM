@@ -82,7 +82,7 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                     render_limit_badge(
                         ui,
                         &p,
-                        &format!("{} ↓ {} MB/s", t!("status_limit_prefix"), app.settings.down_limit_mb),
+                        &format!("{} ↓ {}", t!("status_limit_prefix"), format_limit_kb(app.settings.down_limit_kb)),
                         p.amber,
                     );
                 }
@@ -90,7 +90,7 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                     render_limit_badge(
                         ui,
                         &p,
-                        &format!("{} ↑ {} MB/s", t!("status_limit_prefix"), app.settings.up_limit_mb),
+                        &format!("{} ↑ {}", t!("status_limit_prefix"), format_limit_kb(app.settings.up_limit_kb)),
                         p.violet,
                     );
                 }
@@ -102,6 +102,16 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
         [egui::pos2(r.left(), r.top() + 0.5), egui::pos2(r.right(), r.top() + 0.5)],
         Stroke::new(1.0, p.border),
     );
+}
+
+fn format_limit_kb(kb: u32) -> String {
+    if kb < 1024 {
+        format!("{kb} KB/s")
+    } else if kb.is_multiple_of(1024) {
+        format!("{} MB/s", kb / 1024)
+    } else {
+        format!("{:.1} MB/s", f64::from(kb) / 1024.0)
+    }
 }
 
 fn render_limit_badge(ui: &mut egui::Ui, p: &crate::theme::Palette, text: &str, color: egui::Color32) {

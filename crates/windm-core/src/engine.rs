@@ -179,6 +179,9 @@ impl MockEngine {
                 use_auth: false,
                 auth_user: String::new(),
                 auth_pass: String::new(),
+                server_country_code: None,
+                server_latency_ms: None,
+                completed_at: None,
                 segments: Vec::new(),
                 file_missing: false,
                 seeding: false,
@@ -714,7 +717,7 @@ impl MockEngine {
 
         let active_count = self.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
         let per_task_cap = if settings.down_limit_on && active_count > 0 {
-            f64::from(settings.down_limit_mb) / active_count as f64
+            (f64::from(settings.down_limit_kb) / 1024.0) / active_count as f64
         } else {
             9999.0
         };
@@ -785,7 +788,7 @@ impl MockEngine {
                 }
             } else if task.status == TaskStatus::Completed && task.seeding {
                 let cap_up = if settings.up_limit_on {
-                    f64::from(settings.up_limit_mb)
+                    f64::from(settings.up_limit_kb) / 1024.0
                 } else {
                     999.0
                 };

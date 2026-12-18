@@ -655,6 +655,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     return;
                 }
                 let count = urls.len();
+                let probed = match &app.new_task_modal.probe_state {
+                    UrlProbeState::Ready(info) => Some((
+                        normalize_download_url(&app.new_task_modal.probe_target_url),
+                        info.country_code.clone(),
+                        info.latency_ms,
+                    )),
+                    _ => None,
+                };
                 for u in &urls {
                     let id = app.runtime.next_task_id();
                     let mut task = Task::new_queued_from_url(
@@ -666,6 +674,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         auth_user.clone(),
                         auth_pass.clone(),
                     );
+                    if let Some((probed_url, country_code, latency_ms)) = &probed
+                        && probed_url == u
+                    {
+                        task.server_country_code = country_code.clone();
+                        task.server_latency_ms = Some(*latency_ms);
+                    }
                     if !start_immediately {
                         task.status = TaskStatus::Paused;
                     }
@@ -685,6 +699,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     return;
                 }
                 let count = urls.len();
+                let probed = match &app.new_task_modal.probe_state {
+                    UrlProbeState::Ready(info) => Some((
+                        normalize_download_url(&app.new_task_modal.probe_target_url),
+                        info.country_code.clone(),
+                        info.latency_ms,
+                    )),
+                    _ => None,
+                };
                 for u in &urls {
                     let id = app.runtime.next_task_id();
                     let mut task = Task::new_queued_from_url(
@@ -696,6 +718,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         auth_user.clone(),
                         auth_pass.clone(),
                     );
+                    if let Some((probed_url, country_code, latency_ms)) = &probed
+                        && probed_url == u
+                    {
+                        task.server_country_code = country_code.clone();
+                        task.server_latency_ms = Some(*latency_ms);
+                    }
                     if !start_immediately {
                         task.status = TaskStatus::Paused;
                     }

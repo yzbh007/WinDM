@@ -1,9 +1,11 @@
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use rust_i18n::t;
-use windm_core::{BucketState, InspectorTab, Protocol, Task, TaskStatus, format_size_mb};
+use windm_core::{
+    BucketState, InspectorTab, Protocol, SegmentState, Task, TaskStatus, format_size_bytes, format_size_mb,
+};
 
 use crate::app::WinDmApp;
-use crate::icons::{country_display_name, paint_country_flag};
+use crate::icons::{Icon, country_display_name, icon_button, paint_country_flag};
 use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
@@ -300,6 +302,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                         };
 
                         let is_bt = task.proto.is_p2p();
+                        let use_segment_bar = !is_bt && task.total_bytes > 0;
                         let done_col = if is_bt { p.violet } else { p.sky_btn_hover };
 
                         let header_h = px(22.0);
@@ -307,13 +310,29 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                             vec2(inner_w, header_h),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                legend_dot(ui, p.bg_hover, &t!("inspector_legend_pending"), p.text_muted);
-                                legend_dot(ui, p.cyan, &t!("inspector_legend_writing"), p.text_muted);
-                                legend_dot(ui, done_col, &t!("inspector_legend_done"), p.text_muted);
+                                if use_segment_bar {
+                                    legend_dot(ui, p.bg_elevated, &t!("inspector_legend_unfetched"), p.text_muted);
+                                    legend_dot(ui, p.sky, &t!("inspector_legend_downloading"), p.text_muted);
+                                    legend_dot(ui, p.sky_btn_hover, &t!("inspector_legend_done"), p.text_muted);
+                                } else {
+                                    legend_dot(ui, p.bg_hover, &t!("inspector_legend_pending"), p.text_muted);
+                                    legend_dot(ui, p.cyan, &t!("inspector_legend_writing"), p.text_muted);
+                                    legend_dot(ui, done_col, &t!("inspector_legend_done"), p.text_muted);
+                                }
+                                let title_text = if use_segment_bar {
+                                    format!(
+                                        "{} ({} {})",
+                                        t!("inspector_segments_title"),
+                                        task.threads.max(1),
+                                        t!("task_threads_unit")
+                                    )
+                                } else {
+                                    map_label.clone()
+                                };
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(map_label)
+                                            RichText::new(title_text)
                                                 .size(font_size::button())
                                                 .strong()
                                                 .color(p.text_primary),
@@ -326,7 +345,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
 
                         ui.add_space(px(8.0));
 
-                        // Full-width Chunk Grid (16 / 24 / 32 columns) - adaptive height without overflow
+                        // Full-width Chunk Grid / Segment Progress Bar - adaptive height without overflow
                         let cols = if slots <= 16 {
                             16
                         } else if slots <= 48 {
@@ -348,23 +367,28 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                             .clamp(2.0, px(14.0));
                         let (grid_rect, _) = ui.allocate_exact_size(vec2(inner_w, avail_grid_h), Sense::hover());
 
-                        let cell_w = (grid_rect.width() - (cols.saturating_sub(1)) as f32 * cell_gap) / cols as f32;
-                        let pulse = ((ui.input(|i| i.time) * 5.2).sin() * 0.28 + 0.72) as f32;
-                        let writing_col = p.alpha(p.cyan, (pulse * 255.0) as u8);
+                        if use_segment_bar {
+                            render_segment_progress_bar(ui, &p, task, grid_rect);
+                        } else {
+                            let cell_w =
+                                (grid_rect.width() - (cols.saturating_sub(1)) as f32 * cell_gap) / cols as f32;
+                            let pulse = ((ui.input(|i| i.time) * 5.2).sin() * 0.28 + 0.72) as f32;
+                            let writing_col = p.alpha(p.cyan, (pulse * 255.0) as u8);
 
-                        for (i, state) in task.buckets.iter().enumerate() {
-                            let r = i / cols;
-                            let c = i % cols;
-                            let x = grid_rect.left() + c as f32 * (cell_w + cell_gap);
-                            let y = grid_rect.top() + r as f32 * (cell_h + cell_gap);
-                            let rect = Rect::from_min_size(pos2(x, y), vec2(cell_w, cell_h));
-                            let fill = match state {
-                                BucketState::Done => done_col,
-                                BucketState::Partial => p.alpha(done_col, 115),
-                                BucketState::Writing => writing_col,
-                                BucketState::Pending => p.bg_elevated,
-                            };
-                            ui.painter().rect_filled(rect, 2.0, fill);
+                            for (i, state) in task.buckets.iter().enumerate() {
+                                let r = i / cols;
+                                let c = i % cols;
+                                let x = grid_rect.left() + c as f32 * (cell_w + cell_gap);
+                                let y = grid_rect.top() + r as f32 * (cell_h + cell_gap);
+                                let rect = Rect::from_min_size(pos2(x, y), vec2(cell_w, cell_h));
+                                let fill = match state {
+                                    BucketState::Done => done_col,
+                                    BucketState::Partial => p.alpha(done_col, 115),
+                                    BucketState::Writing => writing_col,
+                                    BucketState::Pending => p.bg_elevated,
+                                };
+                                ui.painter().rect_filled(rect, 2.0, fill);
+                            }
                         }
 
                         ui.add_space(px(8.0));
@@ -416,6 +440,29 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                         }
                                     });
 
+                                    if show_sha_btn {
+                                        ui.add_space(px(8.0));
+                                        ui.scope(|ui| {
+                                            ui.spacing_mut().button_padding = vec2(px(7.0), px(1.0));
+                                            ui.spacing_mut().interact_size.y = 0.0;
+                                            let btn = egui::Button::new(
+                                                RichText::new(t!("inspector_calc_sha256").as_ref())
+                                                    .size(px(10.5))
+                                                    .color(p.sky),
+                                            )
+                                            .fill(p.alpha(p.sky_btn, 28))
+                                            .stroke(Stroke::new(1.0, p.alpha(p.sky, 80)))
+                                            .corner_radius(CornerRadius::same(4));
+                                            if ui
+                                                .add(btn)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                sha_clicked = true;
+                                            }
+                                        });
+                                    }
+
                                     if has_server {
                                         ui.add_space(px(12.0));
                                         ui.label(
@@ -456,29 +503,6 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                             );
                                         }
                                     }
-
-                                    if show_sha_btn {
-                                        ui.add_space(px(8.0));
-                                        ui.scope(|ui| {
-                                            ui.spacing_mut().button_padding = vec2(px(7.0), px(1.0));
-                                            ui.spacing_mut().interact_size.y = 0.0;
-                                            let btn = egui::Button::new(
-                                                RichText::new(t!("inspector_calc_sha256").as_ref())
-                                                    .size(px(10.5))
-                                                    .color(p.sky),
-                                            )
-                                            .fill(p.alpha(p.sky_btn, 28))
-                                            .stroke(Stroke::new(1.0, p.alpha(p.sky, 80)))
-                                            .corner_radius(CornerRadius::same(4));
-                                            if ui
-                                                .add(btn)
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                sha_clicked = true;
-                                            }
-                                        });
-                                    }
                                 },
                             );
                             if has_url {
@@ -487,16 +511,55 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                     vec2(inner_w, meta_row_h),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!("{}: {}", t!("inspector_url"), task.url))
-                                                    .monospace()
-                                                    .size(font_size::small())
-                                                    .color(p.text_muted),
+                                        ui.spacing_mut().item_spacing.x = px(4.0);
+                                        ui.scope(|ui| {
+                                            ui.set_max_width((inner_w - px(26.0)).max(80.0));
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("{}: {}", t!("inspector_url"), task.url))
+                                                        .monospace()
+                                                        .size(font_size::small())
+                                                        .color(p.text_muted),
+                                                )
+                                                .truncate(),
                                             )
-                                            .truncate(),
+                                            .on_hover_text(&task.url);
+                                        });
+
+                                        let copy_id = ui.scope_id().with(("url_copied", &task.id));
+                                        let now = ui.input(|i| i.time);
+                                        let copied_at = ui.ctx().memory(|m| m.data.get_temp::<f64>(copy_id));
+                                        let is_copied = copied_at.is_some_and(|t0| now >= t0 && (now - t0) < 1.5);
+                                        if let Some(t0) = copied_at
+                                            && is_copied
+                                        {
+                                            let rem = (1.5 - (now - t0)).max(0.05);
+                                            ui.ctx()
+                                                .request_repaint_after(std::time::Duration::from_secs_f64(rem));
+                                        }
+
+                                        let (icon, fg, hover_fg) = if is_copied {
+                                            (Icon::Check, p.emerald, p.emerald)
+                                        } else {
+                                            (Icon::Copy, p.text_muted, p.sky)
+                                        };
+                                        if icon_button(
+                                            ui,
+                                            icon,
+                                            vec2(px(18.0), px(18.0)),
+                                            fg,
+                                            hover_fg,
+                                            Color32::TRANSPARENT,
+                                            p.bg_elevated,
+                                            "",
                                         )
-                                        .on_hover_text(&task.url);
+                                        .clicked()
+                                        {
+                                            ui.ctx().copy_text(task.url.clone());
+                                            ui.ctx().memory_mut(|m| m.data.insert_temp(copy_id, now));
+                                            ui.ctx()
+                                                .request_repaint_after(std::time::Duration::from_millis(1550));
+                                        }
                                     },
                                 );
                             }
@@ -521,6 +584,102 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
             },
         );
     sha_clicked
+}
+
+fn render_segment_progress_bar(ui: &mut Ui, p: &crate::theme::Palette, task: &Task, area: Rect) {
+    let total = task.total_bytes.max(1);
+    let bar_h = area.height().clamp(px(16.0), px(26.0));
+    let bar_rect = Rect::from_center_size(area.center(), vec2(area.width(), bar_h));
+    let radius = CornerRadius::same(4);
+
+    ui.painter().rect(
+        bar_rect,
+        radius,
+        p.bg_elevated,
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+
+    let fallback_seg;
+    let segments: &[SegmentState] = if task.segments.is_empty() {
+        fallback_seg = [SegmentState {
+            id: 0,
+            start: 0,
+            end: total - 1,
+            downloaded: if task.status == TaskStatus::Completed {
+                total
+            } else {
+                task.downloaded_bytes.min(total)
+            },
+            done: task.status == TaskStatus::Completed,
+        }];
+        &fallback_seg
+    } else {
+        &task.segments
+    };
+
+    let inner = bar_rect.shrink(1.0);
+    let painter = ui.painter().with_clip_rect(inner);
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let mut hovered_tip: Option<String> = None;
+
+    for (idx, seg) in segments.iter().enumerate() {
+        let seg_end = if seg.end == u64::MAX {
+            total - 1
+        } else {
+            seg.end.min(total - 1)
+        };
+        if seg.start > seg_end {
+            continue;
+        }
+        let seg_len = seg_end - seg.start + 1;
+        let x0 = inner.left() + (seg.start as f64 / total as f64) as f32 * inner.width();
+        let x1 = inner.left() + ((seg_end + 1) as f64 / total as f64) as f32 * inner.width();
+        let seg_w = (x1 - x0).max(0.0);
+
+        let is_done = seg.done || task.status == TaskStatus::Completed;
+        let frac = if is_done {
+            1.0
+        } else {
+            (seg.downloaded as f64 / seg_len as f64).clamp(0.0, 1.0) as f32
+        };
+        let fill_w = seg_w * frac;
+        if fill_w > 0.0 {
+            let fill_rect = Rect::from_min_max(pos2(x0, inner.top()), pos2(x0 + fill_w, inner.bottom()));
+            let fill_col = if is_done { p.sky_btn_hover } else { p.sky };
+            painter.rect_filled(fill_rect, 0.0, fill_col);
+        }
+
+        if seg.start > 0 && x0 > inner.left() + 1.0 {
+            painter.line_segment(
+                [pos2(x0, inner.top()), pos2(x0, inner.bottom())],
+                Stroke::new(1.5, p.rose),
+            );
+        }
+
+        if hovered_tip.is_none()
+            && let Some(pos) = pointer_pos
+            && pos.y >= bar_rect.top()
+            && pos.y <= bar_rect.bottom()
+            && pos.x >= x0
+            && pos.x <= x1
+        {
+            let shown_dl = if is_done { seg_len } else { seg.downloaded.min(seg_len) };
+            hovered_tip = Some(format!(
+                "{} #{}: {} / {} ({:.1}%)",
+                t!("inspector_segment_thread"),
+                idx + 1,
+                format_size_bytes(shown_dl),
+                format_size_bytes(seg_len),
+                frac * 100.0
+            ));
+        }
+    }
+
+    if let Some(tip) = hovered_tip {
+        ui.interact(bar_rect, ui.scope_id().with("seg_bar_hover"), Sense::hover())
+            .on_hover_text(tip);
+    }
 }
 
 fn legend_dot(ui: &mut Ui, color: Color32, label: &str, text_color: Color32) {

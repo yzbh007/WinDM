@@ -161,6 +161,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     ui.separator();
                                     ui.add_space(px(6.0));
 
+                                    // Default delete local file in remove/clear-completed dialogs
+                                    if checkbox_row(
+                                        ui,
+                                        &p,
+                                        &mut app.settings.delete_local_file_default,
+                                        t!("settings_delete_local_default").as_ref(),
+                                        t!("settings_delete_local_default_desc").as_ref(),
+                                        |_| {},
+                                    ) {
+                                        app.save_settings();
+                                    }
+
+                                    ui.add_space(px(6.0));
+                                    ui.separator();
+                                    ui.add_space(px(6.0));
+
                                     // Clipboard link monitoring
                                     if checkbox_row(
                                         ui,

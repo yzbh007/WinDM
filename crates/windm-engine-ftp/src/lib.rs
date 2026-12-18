@@ -1,5 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -9,7 +10,9 @@ use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use url::Url;
-use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, format_speed_mbps};
+use windm_core::{
+    BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps,
+};
 use windm_storage::CoalescedFileWriter;
 
 #[derive(Debug, Error)]
@@ -38,6 +41,8 @@ pub struct FtpDownloadRequest {
     pub auth_user: String,
     pub auth_pass: String,
     pub resume_offset: u64,
+    pub threads: u8,
+    pub existing_segments: Vec<SegmentState>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,7 +52,15 @@ pub struct FtpProgressUpdate {
     pub down_speed_mbps: f64,
     pub negotiated_proto: String,
     pub buckets: Vec<BucketState>,
+    pub segments: Vec<SegmentState>,
     pub connections: Vec<ConnectionInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FtpProbeInfo {
+    pub total_bytes: Option<u64>,
+    pub server_ip: Option<std::net::IpAddr>,
+    pub latency_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -70,18 +83,23 @@ fn ftp_tls_config() -> Arc<rustls::ClientConfig> {
     Arc::new(cfg)
 }
 
-/// Execute a real FTP/FTPS download via `suppaftp` (passive mode, binary `TYPE I`, `REST` resume).
-pub async fn download_ftp_task<F>(
-    req: FtpDownloadRequest,
-    rate_limiter: Arc<RateLimiter>,
-    cancel_rx: watch::Receiver<bool>,
-    pause_rx: watch::Receiver<bool>,
-    on_progress: F,
-) -> Result<FtpDownloadOutcome, FtpEngineError>
-where
-    F: Fn(FtpProgressUpdate) + Send + Sync + 'static,
-{
-    let parsed = Url::parse(&req.url).map_err(|e| FtpEngineError::InvalidUrl(e.to_string()))?;
+struct ConnectedFtp {
+    stream: AsyncRustlsFtpStream,
+    addr: String,
+    is_ftps: bool,
+    remote_path: String,
+    negotiated_proto: String,
+    server_ip: Option<std::net::IpAddr>,
+    latency_ms: u64,
+}
+
+async fn connect_and_login_ftp(
+    url: &str,
+    use_auth: bool,
+    auth_user: &str,
+    auth_pass: &str,
+) -> Result<ConnectedFtp, FtpEngineError> {
+    let parsed = Url::parse(url).map_err(|e| FtpEngineError::InvalidUrl(e.to_string()))?;
     let is_ftps = parsed.scheme().eq_ignore_ascii_case("ftps");
     let host = parsed
         .host_str()
@@ -94,9 +112,12 @@ where
     }
 
     let addr = format!("{host}:{port}");
+    let start = Instant::now();
     let mut ftp = AsyncRustlsFtpStream::connect(&addr)
         .await
         .map_err(|e| FtpEngineError::Ftp(format!("Connection failed ({addr}): {e}")))?;
+    let latency_ms = start.elapsed().as_millis().max(1) as u64;
+    let server_ip = ftp.get_ref().await.peer_addr().ok().map(|a| a.ip());
 
     let negotiated_proto = if is_ftps {
         let connector = AsyncRustlsConnector::from(suppaftp::tokio_rustls::TlsConnector::from(ftp_tls_config()));
@@ -109,8 +130,8 @@ where
         "FTP (suppaftp)".to_string()
     };
 
-    let (user, pass) = if req.use_auth && !req.auth_user.is_empty() {
-        (req.auth_user.as_str(), req.auth_pass.as_str())
+    let (user, pass) = if use_auth && !auth_user.is_empty() {
+        (auth_user, auth_pass)
     } else if !parsed.username().is_empty() {
         (parsed.username(), parsed.password().unwrap_or(""))
     } else {
@@ -125,9 +146,95 @@ where
         .await
         .map_err(|e| FtpEngineError::Ftp(format!("Failed to set binary mode: {e}")))?;
 
-    let total_bytes = ftp.size(&remote_path).await.unwrap_or(0) as u64;
+    Ok(ConnectedFtp {
+        stream: ftp,
+        addr,
+        is_ftps,
+        remote_path,
+        negotiated_proto,
+        server_ip,
+        latency_ms,
+    })
+}
 
-    let mut offset = if req.resume_offset > 0 && req.part_path.exists() {
+/// Probe an FTP/FTPS URL for remote file size (`SIZE`), server IP, and connect latency.
+pub async fn probe_ftp_url(
+    url: &str,
+    use_auth: bool,
+    auth_user: &str,
+    auth_pass: &str,
+) -> Result<FtpProbeInfo, String> {
+    let fut = async {
+        let ConnectedFtp {
+            mut stream,
+            remote_path,
+            server_ip,
+            latency_ms,
+            ..
+        } = connect_and_login_ftp(url, use_auth, auth_user, auth_pass)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let total_bytes = match stream.size(&remote_path).await {
+            Ok(sz) if sz > 0 => Some(sz as u64),
+            _ => None,
+        };
+        let _ = stream.quit().await;
+
+        Ok::<FtpProbeInfo, String>(FtpProbeInfo {
+            total_bytes,
+            server_ip,
+            latency_ms,
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(8), fut)
+        .await
+        .map_err(|_| "Connection timed out".to_string())?
+}
+
+/// Execute a real FTP/FTPS download via `suppaftp` (multi-connection segmented `REST` when
+/// supported, with automatic fallback to fewer connections or single-stream on server limits).
+pub async fn download_ftp_task<F>(
+    req: FtpDownloadRequest,
+    rate_limiter: Arc<RateLimiter>,
+    cancel_rx: watch::Receiver<bool>,
+    pause_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<FtpDownloadOutcome, FtpEngineError>
+where
+    F: Fn(FtpProgressUpdate) + Send + Sync + 'static,
+{
+    let ConnectedFtp {
+        stream: mut ftp,
+        addr,
+        is_ftps,
+        remote_path,
+        negotiated_proto,
+        ..
+    } = connect_and_login_ftp(&req.url, req.use_auth, &req.auth_user, &req.auth_pass).await?;
+
+    let total_bytes = ftp.size(&remote_path).await.unwrap_or(0) as u64;
+    let supports_rest = total_bytes > 0 && ftp.resume_transfer(0).await.is_ok();
+
+    if supports_rest && total_bytes >= 1024 * 1024 && req.threads > 1 {
+        return download_ftp_segmented(
+            req,
+            ftp,
+            addr,
+            is_ftps,
+            remote_path,
+            negotiated_proto,
+            total_bytes,
+            rate_limiter,
+            cancel_rx,
+            pause_rx,
+            on_progress,
+        )
+        .await;
+    }
+
+    let mut offset = if req.resume_offset > 0 && req.part_path.exists() && supports_rest {
         if ftp.resume_transfer(req.resume_offset as usize).await.is_ok() {
             req.resume_offset
         } else {
@@ -205,12 +312,25 @@ where
                 }
             }
 
+            let segs = if total_bytes > 0 {
+                vec![SegmentState {
+                    id: 0,
+                    start: 0,
+                    end: total_bytes - 1,
+                    downloaded: offset.min(total_bytes),
+                    done: false,
+                }]
+            } else {
+                Vec::new()
+            };
+
             on_progress(FtpProgressUpdate {
                 total_bytes,
                 downloaded_bytes: offset,
                 down_speed_mbps: speed_mbps,
                 negotiated_proto: negotiated_proto.clone(),
                 buckets,
+                segments: segs,
                 connections: vec![ConnectionInfo {
                     id: "FTP #01".to_string(),
                     addr: addr.clone(),
@@ -224,12 +344,24 @@ where
     }
 
     let final_total = if total_bytes > 0 { total_bytes } else { offset };
+    let final_segs = if final_total > 0 {
+        vec![SegmentState {
+            id: 0,
+            start: 0,
+            end: final_total - 1,
+            downloaded: final_total,
+            done: true,
+        }]
+    } else {
+        Vec::new()
+    };
     on_progress(FtpProgressUpdate {
         total_bytes: final_total,
         downloaded_bytes: offset,
         down_speed_mbps: 0.0,
         negotiated_proto: negotiated_proto.clone(),
         buckets: vec![BucketState::Done; 8],
+        segments: final_segs,
         connections: Vec::new(),
     });
 
@@ -240,6 +372,464 @@ where
 
     Ok(FtpDownloadOutcome {
         total_bytes: final_total,
+        negotiated_proto,
+    })
+}
+
+struct FtpSharedState {
+    segments: Vec<SegmentState>,
+    assigned: HashSet<usize>,
+    connections: HashMap<usize, ConnectionInfo>,
+    worker_speeds: HashMap<usize, f64>,
+    last_error: Option<FtpEngineError>,
+}
+
+fn build_initial_segments(total_bytes: u64, threads: u8, existing: &[SegmentState], part_exists: bool) -> Vec<SegmentState> {
+    if part_exists
+        && !existing.is_empty()
+        && existing.last().is_some_and(|s| s.end == total_bytes - 1)
+        && existing
+            .iter()
+            .all(|s| s.start <= s.end && s.downloaded <= (s.end - s.start + 1))
+    {
+        return existing.to_vec();
+    }
+
+    let n = (threads.clamp(1, 32) as u64).min(total_bytes.max(1));
+    let chunk = total_bytes / n;
+    let mut out = Vec::with_capacity(n as usize);
+    let mut start = 0u64;
+    for i in 0..n {
+        let end = if i == n - 1 {
+            total_bytes - 1
+        } else {
+            start + chunk - 1
+        };
+        out.push(SegmentState {
+            id: i as usize,
+            start,
+            end,
+            downloaded: 0,
+            done: false,
+        });
+        start = end + 1;
+    }
+    out
+}
+
+fn claim_next_segment(state: &mut FtpSharedState) -> Option<usize> {
+    // 1. Pick an unassigned unfinished segment
+    if let Some((idx, _)) = state
+        .segments
+        .iter()
+        .enumerate()
+        .find(|(idx, s)| !s.done && !state.assigned.contains(idx))
+    {
+        state.assigned.insert(idx);
+        return Some(idx);
+    }
+
+    // 2. Work-steal half of the largest active segment (>= 512 KB remaining)
+    const MIN_STEAL_BYTES: u64 = 512 * 1024;
+    let best = state
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.done && s.remaining() >= MIN_STEAL_BYTES)
+        .max_by_key(|(_, s)| s.remaining())
+        .map(|(idx, _)| idx);
+
+    if let Some(target_idx) = best {
+        let seg = &mut state.segments[target_idx];
+        let cur_off = seg.current_offset();
+        let rem = seg.remaining();
+        let half = rem / 2;
+        if half >= 64 * 1024 {
+            let old_end = seg.end;
+            let split_end = cur_off + half - 1;
+            seg.end = split_end;
+            let new_id = state.segments.len();
+            state.segments.push(SegmentState {
+                id: new_id,
+                start: split_end + 1,
+                end: old_end,
+                downloaded: 0,
+                done: false,
+            });
+            state.assigned.insert(new_id);
+            return Some(new_id);
+        }
+    }
+
+    None
+}
+
+fn buckets_from_segments(segments: &[SegmentState], total_bytes: u64) -> Vec<BucketState> {
+    let slots = segments.len().clamp(8, 32);
+    let mut out = vec![BucketState::Pending; slots];
+    if total_bytes == 0 {
+        return out;
+    }
+    let slot_bytes = (total_bytes as f64 / slots as f64).max(1.0);
+    for (i, slot) in out.iter_mut().enumerate() {
+        let s_start = (i as f64 * slot_bytes) as u64;
+        let s_end = (((i + 1) as f64 * slot_bytes) as u64).min(total_bytes).saturating_sub(1);
+        let mut covered = 0u64;
+        let mut writing = false;
+        for seg in segments {
+            let seg_done_end = seg.current_offset().saturating_sub(1);
+            if seg.current_offset() > seg.start && seg_done_end >= s_start && seg.start <= s_end {
+                let ov_start = s_start.max(seg.start);
+                let ov_end = s_end.min(seg_done_end);
+                if ov_end >= ov_start {
+                    covered += ov_end - ov_start + 1;
+                }
+            }
+            if !seg.done && seg.current_offset() >= s_start && seg.current_offset() <= s_end {
+                writing = true;
+            }
+        }
+        let slot_len = s_end.saturating_sub(s_start) + 1;
+        if covered >= slot_len {
+            *slot = BucketState::Done;
+        } else if writing {
+            *slot = BucketState::Writing;
+        } else if covered > 0 {
+            *slot = BucketState::Partial;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_ftp_segmented<F>(
+    req: FtpDownloadRequest,
+    primary_ftp: AsyncRustlsFtpStream,
+    addr: String,
+    is_ftps: bool,
+    remote_path: String,
+    negotiated_proto: String,
+    total_bytes: u64,
+    rate_limiter: Arc<RateLimiter>,
+    cancel_rx: watch::Receiver<bool>,
+    pause_rx: watch::Receiver<bool>,
+    on_progress: F,
+) -> Result<FtpDownloadOutcome, FtpEngineError>
+where
+    F: Fn(FtpProgressUpdate) + Send + Sync + 'static,
+{
+    let part_exists = req.part_path.exists();
+    let segments = build_initial_segments(total_bytes, req.threads, &req.existing_segments, part_exists);
+    let writer = Arc::new(CoalescedFileWriter::open(
+        &req.part_path,
+        Some(total_bytes),
+        req.prealloc,
+        req.write_cache_mb,
+    )?);
+
+    let state = Arc::new(Mutex::new(FtpSharedState {
+        segments,
+        assigned: HashSet::new(),
+        connections: HashMap::new(),
+        worker_speeds: HashMap::new(),
+        last_error: None,
+    }));
+
+    let n_workers = req.threads.clamp(1, 32) as usize;
+    let proto_label = if is_ftps { "FTPS" } else { "FTP" };
+
+    // Progress reporter task
+    let prog_state = Arc::clone(&state);
+    let prog_cancel = cancel_rx.clone();
+    let prog_pause = pause_rx.clone();
+    let prog_proto = negotiated_proto.clone();
+    let on_progress = Arc::new(on_progress);
+    let prog_cb = Arc::clone(&on_progress);
+    let (done_tx, mut done_rx) = watch::channel(false);
+
+    let prog_handle = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = done_rx.changed() => break,
+            }
+            if *prog_cancel.borrow() || *prog_pause.borrow() {
+                break;
+            }
+            let update = {
+                let guard = prog_state.lock().expect("ftp state lock");
+                let dl: u64 = guard.segments.iter().map(|s| s.downloaded).sum();
+                let spd: f64 = guard.worker_speeds.values().sum();
+                let buckets = buckets_from_segments(&guard.segments, total_bytes);
+                let mut conns: Vec<ConnectionInfo> = guard.connections.values().cloned().collect();
+                conns.sort_by(|a, b| a.id.cmp(&b.id));
+                FtpProgressUpdate {
+                    total_bytes,
+                    downloaded_bytes: dl.min(total_bytes),
+                    down_speed_mbps: spd,
+                    negotiated_proto: prog_proto.clone(),
+                    buckets,
+                    segments: guard.segments.clone(),
+                    connections: conns,
+                }
+            };
+            prog_cb(update);
+        }
+    });
+
+    let mut handles = Vec::with_capacity(n_workers);
+    let mut primary_opt = Some(primary_ftp);
+
+    for wid in 0..n_workers {
+        let initial_ftp = if wid == 0 { primary_opt.take() } else { None };
+        let req_url = req.url.clone();
+        let use_auth = req.use_auth;
+        let auth_user = req.auth_user.clone();
+        let auth_pass = req.auth_pass.clone();
+        let remote_path = remote_path.clone();
+        let addr = addr.clone();
+        let proto_label = proto_label.to_string();
+        let state = Arc::clone(&state);
+        let writer = Arc::clone(&writer);
+        let rate_limiter = Arc::clone(&rate_limiter);
+        let cancel_rx = cancel_rx.clone();
+        let pause_rx = pause_rx.clone();
+
+        handles.push(tokio::spawn(async move {
+            let mut ftp_opt = initial_ftp;
+            let mut buf = vec![0u8; 64 * 1024];
+
+            loop {
+                if *cancel_rx.borrow() || *pause_rx.borrow() {
+                    break;
+                }
+
+                let seg_idx = {
+                    let mut guard = state.lock().expect("ftp state lock");
+                    claim_next_segment(&mut guard)
+                };
+                let Some(seg_idx) = seg_idx else {
+                    break;
+                };
+
+                // Obtain or establish FTP connection for this segment.
+                // If secondary worker is rejected by server connection limit, release segment and exit cleanly.
+                let mut ftp = match ftp_opt.take() {
+                    Some(stream) => stream,
+                    None => match connect_and_login_ftp(&req_url, use_auth, &auth_user, &auth_pass).await {
+                        Ok(conn) => conn.stream,
+                        Err(e) => {
+                            let mut guard = state.lock().expect("ftp state lock");
+                            guard.assigned.remove(&seg_idx);
+                            if guard.last_error.is_none() {
+                                guard.last_error = Some(e);
+                            }
+                            break;
+                        }
+                    },
+                };
+
+                let (start_off, initial_rem) = {
+                    let guard = state.lock().expect("ftp state lock");
+                    let seg = &guard.segments[seg_idx];
+                    (seg.current_offset(), seg.remaining())
+                };
+                if initial_rem == 0 {
+                    let mut guard = state.lock().expect("ftp state lock");
+                    guard.segments[seg_idx].done = true;
+                    guard.assigned.remove(&seg_idx);
+                    ftp_opt = Some(ftp);
+                    continue;
+                }
+
+                if let Err(e) = ftp.resume_transfer(start_off as usize).await {
+                    {
+                        let mut guard = state.lock().expect("ftp state lock");
+                        guard.assigned.remove(&seg_idx);
+                        guard.last_error = Some(FtpEngineError::Ftp(format!("REST {start_off} failed: {e}")));
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(300), ftp.quit()).await;
+                    break;
+                }
+
+                let mut data_stream = match ftp.retr_as_stream(&remote_path).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        {
+                            let mut guard = state.lock().expect("ftp state lock");
+                            guard.assigned.remove(&seg_idx);
+                            guard.last_error = Some(FtpEngineError::Ftp(format!("RETR failed: {e}")));
+                        }
+                        let _ = tokio::time::timeout(Duration::from_millis(300), ftp.quit()).await;
+                        break;
+                    }
+                };
+
+                let mut win_bytes = 0u64;
+                let mut win_start = Instant::now();
+                let mut hit_file_eof = false;
+                let mut seg_err: Option<FtpEngineError> = None;
+
+                loop {
+                    if *cancel_rx.borrow() || *pause_rx.borrow() {
+                        break;
+                    }
+
+                    let (cur_off, rem_now) = {
+                        let guard = state.lock().expect("ftp state lock");
+                        let seg = &guard.segments[seg_idx];
+                        (seg.current_offset(), seg.remaining())
+                    };
+                    if rem_now == 0 {
+                        let mut guard = state.lock().expect("ftp state lock");
+                        guard.segments[seg_idx].done = true;
+                        break;
+                    }
+
+                    let n = match data_stream.read(&mut buf).await {
+                        Ok(n) => n,
+                        Err(e) => {
+                            seg_err = Some(FtpEngineError::Ftp(format!("Data stream read error: {e}")));
+                            break;
+                        }
+                    };
+                    if n == 0 {
+                        hit_file_eof = true;
+                        break;
+                    }
+
+                    // Re-check remaining after read in case another worker stole the tail
+                    let (write_off, to_write) = {
+                        let guard = state.lock().expect("ftp state lock");
+                        let seg = &guard.segments[seg_idx];
+                        let r = seg.remaining();
+                        (seg.current_offset(), (n as u64).min(r) as usize)
+                    };
+                    if to_write == 0 {
+                        let mut guard = state.lock().expect("ftp state lock");
+                        guard.segments[seg_idx].done = true;
+                        break;
+                    }
+
+                    let wait = rate_limiter.reserve(to_write);
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+
+                    let chunk = Bytes::copy_from_slice(&buf[..to_write]);
+                    if let Err(e) = writer.write_at(write_off, chunk).await {
+                        seg_err = Some(FtpEngineError::Io(e));
+                        break;
+                    }
+
+                    let mut seg_finished = false;
+                    {
+                        let mut guard = state.lock().expect("ftp state lock");
+                        let (seg_start, seg_end) = {
+                            let seg = &mut guard.segments[seg_idx];
+                            seg.downloaded += to_write as u64;
+                            if seg.remaining() == 0 {
+                                seg.done = true;
+                                seg_finished = true;
+                            }
+                            (seg.start, seg.end)
+                        };
+                        win_bytes += to_write as u64;
+                        let dt = win_start.elapsed().as_secs_f64();
+                        if dt >= 0.25 {
+                            let spd = (win_bytes as f64 / dt) / (1024.0 * 1024.0);
+                            win_bytes = 0;
+                            win_start = Instant::now();
+                            guard.worker_speeds.insert(wid, spd);
+                            guard.connections.insert(
+                                wid,
+                                ConnectionInfo {
+                                    id: format!("FTP #{:02}", wid + 1),
+                                    addr: addr.clone(),
+                                    proto: proto_label.clone(),
+                                    speed: format_speed_mbps(spd),
+                                    range_or_client: format!("0x{:X} - 0x{:X}", seg_start, seg_end),
+                                    state: "Active".to_string(),
+                                },
+                            );
+                        }
+                        let _ = cur_off;
+                    }
+
+                    if seg_finished || (to_write < n) {
+                        break;
+                    }
+                }
+
+                // Cleanly close data stream & control connection
+                if hit_file_eof {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), data_stream.finish()).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), ftp.quit()).await;
+                } else {
+                    drop(data_stream);
+                    let _ = tokio::time::timeout(Duration::from_millis(250), ftp.quit()).await;
+                }
+
+                {
+                    let mut guard = state.lock().expect("ftp state lock");
+                    guard.assigned.remove(&seg_idx);
+                    guard.worker_speeds.remove(&wid);
+                    guard.connections.remove(&wid);
+                    if let Some(e) = seg_err {
+                        guard.last_error = Some(e);
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        let _ = h.await;
+    }
+    let _ = done_tx.send(true);
+    let _ = prog_handle.await;
+
+    if *cancel_rx.borrow() {
+        let _ = writer.flush().await;
+        return Err(FtpEngineError::Cancelled);
+    }
+    if *pause_rx.borrow() {
+        let _ = writer.flush().await;
+        return Err(FtpEngineError::Paused);
+    }
+
+    let (all_done, final_segs, last_err) = {
+        let guard = state.lock().expect("ftp state lock");
+        let done = guard.segments.iter().all(|s| s.done || s.remaining() == 0);
+        (done, guard.segments.clone(), guard.last_error.as_ref().map(|e| e.to_string()))
+    };
+
+    if !all_done {
+        let _ = writer.flush().await;
+        return Err(FtpEngineError::Ftp(
+            last_err.unwrap_or_else(|| "FTP segmented transfer incomplete".to_string()),
+        ));
+    }
+
+    on_progress(FtpProgressUpdate {
+        total_bytes,
+        downloaded_bytes: total_bytes,
+        down_speed_mbps: 0.0,
+        negotiated_proto: negotiated_proto.clone(),
+        buckets: vec![BucketState::Done; final_segs.len().clamp(8, 32)],
+        segments: final_segs,
+        connections: Vec::new(),
+    });
+
+    Arc::try_unwrap(writer)
+        .map_err(|_| FtpEngineError::Ftp("Writer still referenced".to_string()))?
+        .finalize(&req.final_path)
+        .await?;
+
+    Ok(FtpDownloadOutcome {
+        total_bytes,
         negotiated_proto,
     })
 }

@@ -7,7 +7,9 @@ use windm_core::{
     AppSettings, BucketState, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
 };
 use windm_engine_bt::{BtManager, BtTaskSnapshot};
-use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task};
+use windm_engine_ftp::{
+    FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task, probe_ftp_url,
+};
 use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
     probe_http_url, test_proxy_connectivity,
@@ -468,6 +470,8 @@ impl EngineRuntime {
             auth_user: task.auth_user.clone(),
             auth_pass: task.auth_pass.clone(),
             resume_offset: task.downloaded_bytes,
+            threads: task.threads.max(1),
+            existing_segments: task.segments.clone(),
         };
 
         let task_id = task.id.clone();
@@ -639,6 +643,7 @@ impl EngineRuntime {
                         }
                         t.negotiated_proto = update.negotiated_proto;
                         t.buckets = update.buckets;
+                        t.segments = update.segments;
                         t.connections = update.connections;
                         let pct = t.progress_pct();
                         if let Some(f) = t.files.first_mut() {
@@ -835,35 +840,12 @@ impl EngineRuntime {
                     }
                 }
                 Some(Protocol::Ftp) => {
-                    let parsed = url::Url::parse(&normalized).map_err(|e| e.to_string());
-                    match parsed {
-                        Ok(u) => {
-                            let host = u.host_str().unwrap_or("").to_string();
-                            let port = u.port_or_known_default().unwrap_or(21);
-                            if host.is_empty() {
-                                Err("Missing host".to_string())
-                            } else {
-                                let start = std::time::Instant::now();
-                                match tokio::time::timeout(
-                                    std::time::Duration::from_secs(5),
-                                    tokio::net::TcpStream::connect((host.as_str(), port)),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(stream)) => {
-                                        let latency_ms = start.elapsed().as_millis().max(1) as u64;
-                                        let ip = stream.peer_addr().ok().map(|a| a.ip());
-                                        Ok(UrlProbeResult {
-                                            total_bytes: None,
-                                            country_code: ip.and_then(lookup_country_code),
-                                            latency_ms,
-                                        })
-                                    }
-                                    Ok(Err(e)) => Err(e.to_string()),
-                                    Err(_) => Err("Connection timed out".to_string()),
-                                }
-                            }
-                        }
+                    match probe_ftp_url(&normalized, use_auth, &auth_user, &auth_pass).await {
+                        Ok(info) => Ok(UrlProbeResult {
+                            total_bytes: info.total_bytes,
+                            country_code: info.server_ip.and_then(lookup_country_code),
+                            latency_ms: info.latency_ms,
+                        }),
                         Err(e) => Err(e),
                     }
                 }

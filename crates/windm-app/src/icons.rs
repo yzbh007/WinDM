@@ -35,6 +35,8 @@ pub enum Icon {
     Gauge,
     GlobeLock,
     Cpu,
+    Copy,
+    Check,
 }
 
 impl Icon {
@@ -69,6 +71,8 @@ impl Icon {
             Self::Gauge => LucideIcon::Gauge,
             Self::GlobeLock => LucideIcon::GlobeLock,
             Self::Cpu => LucideIcon::Cpu,
+            Self::Copy => LucideIcon::Copy,
+            Self::Check => LucideIcon::Check,
         }
     }
 }

@@ -108,6 +108,8 @@ pub struct AppSettings {
     pub auto_resume: bool,
     pub sound_notify: bool,
     #[serde(default = "default_true")]
+    pub delete_local_file_default: bool,
+    #[serde(default = "default_true")]
     pub clipboard_monitor: bool,
     #[serde(default = "default_clipboard_file_types")]
     pub clipboard_file_types: String,
@@ -160,6 +162,7 @@ impl AppSettings {
             up_limit_kb: default_up_limit_kb(),
             auto_resume: true,
             sound_notify: true,
+            delete_local_file_default: true,
             clipboard_monitor: true,
             clipboard_file_types: default_clipboard_file_types(),
             clipboard_excluded_sites: default_clipboard_excluded_sites(),

@@ -327,7 +327,7 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         } else {
             app.delete_modal = DeleteConfirmState::ClearCompleted {
                 count,
-                delete_local_files: false,
+                delete_local_files: app.settings.delete_local_file_default,
             };
         }
     }
@@ -1099,7 +1099,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                     task_id: task.id.clone(),
                     task_name: task.name.clone(),
                     file_missing: task.file_missing,
-                    delete_local_file: false,
+                    delete_local_file: app.settings.delete_local_file_default,
                 };
             }
         }

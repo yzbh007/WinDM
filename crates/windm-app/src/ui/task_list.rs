@@ -3,10 +3,10 @@ use egui::{
 };
 use rust_i18n::t;
 use windm_core::{
-    CompletedProtoFilter, DownloadingStatusFilter, NavView, Protocol, Task, TaskStatus, format_eta, format_size_mb,
-    format_speed_mbps, reorder_task,
+    BucketState, CompletedProtoFilter, DownloadingStatusFilter, NavView, Protocol, Task, TaskStatus, format_eta,
+    format_size_mb, format_speed_mbps, reorder_task,
 };
-use windm_platform::open_in_explorer;
+use windm_platform::{open_in_explorer, save_file_as};
 
 use crate::app::{DeleteConfirmState, WinDmApp};
 use crate::i18n::localize_error_message;
@@ -23,6 +23,7 @@ enum RowAction {
     RemoveIncomplete(String),
     ToggleSeed(String),
     OpenFolder(String),
+    SaveAs(String),
     DeleteCompleted(String),
 }
 
@@ -620,6 +621,21 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     {
                                         pending_action = Some(RowAction::Resume(task_id.clone()));
                                     }
+                                    if !task.proto.is_p2p() && std::path::Path::new(&task.part_path()).exists()
+                                        && icon_button(
+                                            ui,
+                                            Icon::Save,
+                                            btn_sz,
+                                            p.amber,
+                                            p.amber,
+                                            Color32::TRANSPARENT,
+                                            p.bg_elevated,
+                                            &t!("row_save_as"),
+                                        )
+                                        .clicked()
+                                    {
+                                        pending_action = Some(RowAction::SaveAs(task_id.clone()));
+                                    }
                                 }
                                 TaskStatus::Completed => {
                                     let del_tip = t!("row_remove");
@@ -1091,6 +1107,49 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                     format!("{}: {opened}", t!("toast_located_file"))
                 };
                 app.toasts.push(msg);
+            }
+        }
+        RowAction::SaveAs(id) => {
+            let task_paths = app
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| (t.path.clone(), t.part_path()));
+            if let Some((orig_path, part_path)) = task_paths
+                && let Some(new_path) = save_file_as(&orig_path)
+            {
+                let part = std::path::Path::new(&part_path);
+                let dest = std::path::Path::new(&new_path);
+                match windm_storage::move_part_to_final(part, dest) {
+                    Ok(()) => {
+                        if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
+                            let new_name = dest
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&task.name)
+                                .to_string();
+                            task.path = new_path.clone();
+                            task.name = new_name.clone();
+                            if let Some(f) = task.files.first_mut() {
+                                f.name = new_name.clone();
+                                f.progress = 100.0;
+                            }
+                            task.status = TaskStatus::Completed;
+                            task.completed_at = Some(crate::runtime::now_unix_secs());
+                            task.error_msg.clear();
+                            task.file_missing = false;
+                            task.buckets = vec![BucketState::Done; task.buckets.len().max(1)];
+                        }
+                        app.save_tasks();
+                        app.reconcile_queue();
+                        app.toasts
+                            .push(format!("{}: {new_path}", t!("toast_saved_as")));
+                    }
+                    Err(e) => {
+                        app.toasts.push(format!("{}: {e}", t!("toast_download_failed")));
+                    }
+                }
             }
         }
         RowAction::DeleteCompleted(id) => {

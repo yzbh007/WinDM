@@ -17,7 +17,7 @@ pub use model::{
 pub use queue::{prioritize_task, reorder_task, schedule_queue};
 pub use rate_limit::RateLimiter;
 pub use settings::{
-    AppSettings, Language, PreallocMode, ProxyMode, ThemeMode, default_clipboard_excluded_sites,
-    default_clipboard_file_types,
+    AppSettings, FileConflictPolicy, Language, PreallocMode, ProxyMode, ThemeMode,
+    default_clipboard_excluded_sites, default_clipboard_file_types,
 };
 pub use toast::{ToastItem, ToastQueue};

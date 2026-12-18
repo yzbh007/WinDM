@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 
 use tokio::sync::watch;
 use windm_core::{
-    AppSettings, BucketState, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
+    AppSettings, BucketState, FileConflictPolicy, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
 };
 use windm_engine_bt::{BtManager, BtTaskSnapshot};
 use windm_engine_ftp::{
@@ -788,7 +788,18 @@ impl EngineRuntime {
                         t.status = TaskStatus::Failed;
                         t.down_speed = 0.0;
                         t.connections.clear();
-                        t.error_msg = error;
+                        let lower = error.to_ascii_lowercase();
+                        let is_locked = Path::new(&t.part_path()).exists()
+                            && (lower.contains("os error 32")
+                                || lower.contains("os error 5")
+                                || lower.contains("sharing violation")
+                                || lower.contains("permission denied")
+                                || lower.contains("being used by another process"));
+                        t.error_msg = if is_locked {
+                            rust_i18n::t!("err_target_file_locked").into_owned()
+                        } else {
+                            error
+                        };
                     }
                     need_reconcile = true;
                     need_save = true;
@@ -864,9 +875,68 @@ impl EngineRuntime {
     }
 }
 
-fn now_unix_secs() -> i64 {
+pub(crate) fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Apply `FileConflictPolicy` to a single-file task's `path` & `name`.
+/// Returns `false` if `FileConflictPolicy::Skip` decides the task should be skipped.
+pub(crate) fn resolve_task_file_conflict(
+    task: &mut Task,
+    existing_tasks: &[Task],
+    policy: FileConflictPolicy,
+) -> bool {
+    if task.proto.is_p2p() {
+        return true;
+    }
+
+    let is_taken = |candidate: &str| -> bool {
+        let p = Path::new(candidate);
+        let part = format!("{candidate}.part");
+        p.exists()
+            || Path::new(&part).exists()
+            || existing_tasks
+                .iter()
+                .any(|t| t.id != task.id && t.path.eq_ignore_ascii_case(candidate))
+    };
+
+    if !is_taken(&task.path) {
+        return true;
+    }
+
+    match policy {
+        FileConflictPolicy::Overwrite => true,
+        FileConflictPolicy::Skip => false,
+        FileConflictPolicy::AutoRename => {
+            let orig = Path::new(&task.path);
+            let parent = orig.parent().unwrap_or_else(|| Path::new(""));
+            let stem = orig
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("download");
+            let ext = orig.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+            for idx in 1u32..=9999 {
+                let file_name = if ext.is_empty() {
+                    format!("{stem}({idx})")
+                } else {
+                    format!("{stem}({idx}).{ext}")
+                };
+                let candidate = parent.join(&file_name).to_string_lossy().into_owned();
+                if !is_taken(&candidate) {
+                    task.path = candidate;
+                    task.name = file_name;
+                    if let Some(first) = task.files.first_mut() {
+                        first.name = task.name.clone();
+                    }
+                    return true;
+                }
+            }
+            true
+        }
+    }
 }

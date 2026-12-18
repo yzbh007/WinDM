@@ -4,7 +4,7 @@ use egui::{
 };
 use rust_i18n::t;
 use windm_core::{
-    AppSettings, Language, PreallocMode, ProxyMode, default_clipboard_excluded_sites,
+    AppSettings, FileConflictPolicy, Language, PreallocMode, ProxyMode, default_clipboard_excluded_sites,
     default_clipboard_file_types,
 };
 use windm_platform::{pick_folder, play_completion_chime};
@@ -170,6 +170,42 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         t!("settings_delete_local_default_desc").as_ref(),
                                         |_| {},
                                     ) {
+                                        app.save_settings();
+                                    }
+
+                                    ui.add_space(px(8.0));
+                                    ui.separator();
+                                    ui.add_space(px(8.0));
+
+                                    // Duplicate file conflict policy
+                                    ui.label(
+                                        RichText::new(t!("settings_conflict_policy").as_ref())
+                                            .size(font_size::small())
+                                            .color(p.text_muted),
+                                    );
+                                    let prev_policy = app.settings.file_conflict_policy;
+                                    let policy_label = |pol: FileConflictPolicy| match pol {
+                                        FileConflictPolicy::AutoRename => t!("settings_conflict_auto_rename"),
+                                        FileConflictPolicy::Skip => t!("settings_conflict_skip"),
+                                        FileConflictPolicy::Overwrite => t!("settings_conflict_overwrite"),
+                                    };
+                                    ComboBox::from_id_salt("settings_conflict_policy_combo")
+                                        .selected_text(policy_label(app.settings.file_conflict_policy).as_ref())
+                                        .width(px(320.0).min(ui.available_width()))
+                                        .show_ui(ui, |ui| {
+                                            for pol in [
+                                                FileConflictPolicy::AutoRename,
+                                                FileConflictPolicy::Skip,
+                                                FileConflictPolicy::Overwrite,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut app.settings.file_conflict_policy,
+                                                    pol,
+                                                    policy_label(pol).as_ref(),
+                                                );
+                                            }
+                                        });
+                                    if app.settings.file_conflict_policy != prev_policy {
                                         app.save_settings();
                                     }
 

@@ -37,6 +37,7 @@ pub enum Icon {
     Cpu,
     Copy,
     Check,
+    Save,
 }
 
 impl Icon {
@@ -73,6 +74,7 @@ impl Icon {
             Self::Cpu => LucideIcon::Cpu,
             Self::Copy => LucideIcon::Copy,
             Self::Check => LucideIcon::Check,
+            Self::Save => LucideIcon::Save,
         }
     }
 }

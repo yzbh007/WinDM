@@ -85,6 +85,14 @@ impl ProxyMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FileConflictPolicy {
+    #[default]
+    AutoRename,
+    Skip,
+    Overwrite,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PreallocMode {
     Sparse,
@@ -107,6 +115,8 @@ pub struct AppSettings {
     pub up_limit_kb: u32,
     pub auto_resume: bool,
     pub sound_notify: bool,
+    #[serde(default)]
+    pub file_conflict_policy: FileConflictPolicy,
     #[serde(default = "default_true")]
     pub delete_local_file_default: bool,
     #[serde(default = "default_true")]
@@ -162,6 +172,7 @@ impl AppSettings {
             up_limit_kb: default_up_limit_kb(),
             auto_resume: true,
             sound_notify: true,
+            file_conflict_policy: FileConflictPolicy::AutoRename,
             delete_local_file_default: true,
             clipboard_monitor: true,
             clipboard_file_types: default_clipboard_file_types(),

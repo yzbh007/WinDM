@@ -152,7 +152,7 @@ impl CoalescedFileWriter {
             drop(file);
 
             if final_path.exists() {
-                let _ = std::fs::remove_file(&final_path);
+                std::fs::remove_file(&final_path)?;
             }
             std::fs::rename(&part_path, &final_path)?;
             Ok(())
@@ -195,6 +195,21 @@ pub async fn remove_file_if_exists(path: PathBuf) {
         }
     })
     .await;
+}
+
+/// Move a completed `.part` file to `final_path`, falling back to copy+delete across drives.
+pub fn move_part_to_final(part_path: &Path, final_path: &Path) -> io::Result<()> {
+    if final_path.exists() {
+        std::fs::remove_file(final_path)?;
+    }
+    match std::fs::rename(part_path, final_path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(part_path, final_path)?;
+            let _ = std::fs::remove_file(part_path);
+            Ok(())
+        }
+    }
 }
 
 #[cfg(windows)]

@@ -293,7 +293,8 @@ impl WinDmApp {
 
     pub fn filtered_task_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        self.tasks
+        let mut indices: Vec<usize> = self
+            .tasks
             .iter()
             .enumerate()
             .filter(|(_, task)| {
@@ -341,7 +342,17 @@ impl WinDmApp {
                 true
             })
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+
+        if self.current_view == NavView::Completed {
+            indices.sort_by(|&a, &b| {
+                let ta = self.tasks[a].completed_at.unwrap_or(0);
+                let tb = self.tasks[b].completed_at.unwrap_or(0);
+                tb.cmp(&ta).then_with(|| b.cmp(&a))
+            });
+        }
+
+        indices
     }
 
     pub fn selected_task(&self) -> Option<&Task> {

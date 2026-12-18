@@ -19,11 +19,33 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
     let loaded = load_system_fonts_for_language(language);
     let mut fonts = FontDefinitions::default();
 
+    // Consolas has a large bottom line_gap (~0.19em) and smaller ascent (~0.74em),
+    // which causes Monospace text to sit noticeably above vertical center in inputs,
+    // badges, and the statusbar, and above Proportional labels on the same row.
+    // Shift Consolas and its Monospace CJK fallbacks down together so baselines stay aligned.
+    let mono_y_offset_factor = if loaded
+        .monospace
+        .as_ref()
+        .is_some_and(|m| m.name.to_ascii_lowercase().starts_with("consola"))
+    {
+        0.13
+    } else {
+        0.0
+    };
+
     let mut prop_keys = Vec::with_capacity(loaded.proportional_chain.len());
+    let mut mono_fb_keys = Vec::with_capacity(loaded.proportional_chain.len());
     for (idx, entry) in loaded.proportional_chain.iter().enumerate() {
         let key = format!("windm_sys_prop_{idx}_{}", entry.name);
         let mut fd = FontData::from_owned(entry.bytes.as_ref().clone());
         fd.index = entry.ttc_index;
+        if mono_y_offset_factor != 0.0 {
+            let mut mono_fd = fd.clone();
+            mono_fd.tweak.y_offset_factor = mono_y_offset_factor;
+            let fb_key = format!("windm_sys_mono_fb_{idx}_{}", entry.name);
+            fonts.font_data.insert(fb_key.clone(), Arc::new(mono_fd));
+            mono_fb_keys.push(fb_key);
+        }
         fonts.font_data.insert(key.clone(), Arc::new(fd));
         prop_keys.push(key);
     }
@@ -37,7 +59,12 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
         // Append all proportional CJK/Latin fallbacks to Monospace so paths,
         // filenames, and error messages never render tofu boxes.
         let mono_family = fonts.families.entry(FontFamily::Monospace).or_default();
-        for key in prop_keys {
+        let fallbacks = if mono_fb_keys.is_empty() {
+            prop_keys
+        } else {
+            mono_fb_keys
+        };
+        for key in fallbacks {
             mono_family.push(key);
         }
     }
@@ -46,6 +73,7 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
         let key = format!("windm_sys_mono_{}", mono.name);
         let mut fd = FontData::from_owned(mono.bytes.as_ref().clone());
         fd.index = mono.ttc_index;
+        fd.tweak.y_offset_factor = mono_y_offset_factor;
         fonts.font_data.insert(key.clone(), Arc::new(fd));
         fonts
             .families

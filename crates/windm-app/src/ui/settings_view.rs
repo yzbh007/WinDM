@@ -92,7 +92,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             .add(
                                                 TextEdit::singleline(&mut app.settings.download_dir)
                                                     .desired_width((ui.available_width() - px(100.0)).max(px(180.0)))
-                                                    .font(egui::TextStyle::Monospace),
+                                                    .font(egui::TextStyle::Monospace)
+                                                    .align(egui::Align2::LEFT_CENTER),
                                             )
                                             .changed()
                                         {
@@ -448,12 +449,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 TextEdit::singleline(&mut app.settings.proxy_host)
                                                     .desired_width(px(260.0))
                                                     .font(egui::TextStyle::Monospace)
+                                                    .align(egui::Align2::LEFT_CENTER)
                                                     .hint_text(t!("settings_proxy_host").as_ref()),
                                             );
                                             ui.add(
                                                 TextEdit::singleline(&mut app.settings.proxy_port)
                                                     .desired_width(px(110.0))
                                                     .font(egui::TextStyle::Monospace)
+                                                    .align(egui::Align2::LEFT_CENTER)
                                                     .hint_text(t!("settings_proxy_port").as_ref()),
                                             );
                                             let test_btn = egui::Button::new(
@@ -474,12 +477,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             ui.add(
                                                 TextEdit::singleline(&mut app.settings.proxy_user)
                                                     .desired_width(px(240.0))
+                                                    .align(egui::Align2::LEFT_CENTER)
                                                     .hint_text(t!("settings_proxy_user").as_ref()),
                                             );
                                             ui.add(
                                                 TextEdit::singleline(&mut app.settings.proxy_pass)
                                                     .password(true)
                                                     .desired_width(px(240.0))
+                                                    .align(egui::Align2::LEFT_CENTER)
                                                     .hint_text(t!("settings_proxy_pass").as_ref()),
                                             );
                                         });

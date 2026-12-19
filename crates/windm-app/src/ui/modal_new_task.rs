@@ -217,18 +217,24 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         .url_placeholder
                         .as_deref()
                         .unwrap_or(&default_hint);
-                    if ui
-                        .add(
-                            TextEdit::multiline(&mut app.new_task_modal.urls_text)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(url_hint),
-                        )
-                        .changed()
-                    {
-                        app.new_task_modal.urls_text.retain(|c| c != '\r' && c != '\n');
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("new_task_url_scroll")
+                        .max_height(px(88.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if ui
+                                .add(
+                                    TextEdit::multiline(&mut app.new_task_modal.urls_text)
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text(url_hint),
+                                )
+                                .changed()
+                            {
+                                app.new_task_modal.urls_text.retain(|c| c != '\r' && c != '\n');
+                            }
+                        });
 
                     ui.horizontal_wrapped(|ui| {
                         ui.label(

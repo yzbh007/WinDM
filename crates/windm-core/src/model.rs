@@ -129,8 +129,12 @@ pub struct Task {
     #[serde(default)]
     pub completed_at: Option<i64>,
     #[serde(default)]
+    pub elapsed_ms: Option<u64>,
+    #[serde(default)]
     pub segments: Vec<SegmentState>,
     pub file_missing: bool,
+    #[serde(default)]
+    pub missing_files: Vec<String>,
     pub seeding: bool,
     pub share_ratio: f64,
     pub error_msg: String,
@@ -170,8 +174,10 @@ impl Default for Task {
             server_country_code: None,
             server_latency_ms: None,
             completed_at: None,
+            elapsed_ms: None,
             segments: Vec::new(),
             file_missing: false,
+            missing_files: Vec::new(),
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),
@@ -202,6 +208,79 @@ impl Task {
     pub fn part_path(&self) -> String {
         format!("{}.part", self.path)
     }
+
+    /// Normalize legacy `[Magnet]` suffix out of `task.path` and check actual disk presence.
+    /// Updates `self.file_missing` (true only when all checked files are missing) and `self.missing_files`.
+    pub fn refresh_file_presence(&mut self) -> bool {
+        use std::path::Path;
+
+        if self.proto.is_p2p() {
+            let cleaned = strip_magnet_suffix(&self.path);
+            if cleaned != self.path {
+                self.path = cleaned;
+            }
+        }
+
+        if self.proto.is_p2p() && self.files.len() > 1 {
+            let raw_path = Path::new(&self.path);
+            let parent_dir = raw_path.parent().filter(|p| !p.as_os_str().is_empty());
+            let clean_name = strip_magnet_suffix(&self.name);
+            let mut missing = Vec::new();
+            let mut checked_total = 0usize;
+
+            for f in self.files.iter().filter(|f| f.checked) {
+                checked_total += 1;
+                let mut found = false;
+                if let Some(parent) = parent_dir
+                    && parent.join(&f.name).exists()
+                {
+                    found = true;
+                }
+                if !found && raw_path.is_dir() && raw_path.join(&f.name).exists() {
+                    found = true;
+                }
+                if !found
+                    && let Some(parent) = parent_dir
+                    && !clean_name.is_empty()
+                    && parent.join(&clean_name).join(&f.name).exists()
+                {
+                    found = true;
+                }
+                if !found {
+                    missing.push(f.name.clone());
+                }
+            }
+
+            if checked_total == 0 {
+                self.missing_files.clear();
+                self.file_missing = !raw_path.exists();
+            } else {
+                let all_missing = missing.len() == checked_total;
+                self.missing_files = missing;
+                self.file_missing = all_missing;
+            }
+            return self.file_missing;
+        }
+
+        let exists = Path::new(&self.path).exists() || {
+            let cleaned = strip_magnet_suffix(&self.path);
+            cleaned != self.path && Path::new(&cleaned).exists()
+        };
+        self.missing_files.clear();
+        if !exists && let Some(f) = self.files.first() {
+            self.missing_files.push(f.name.clone());
+        }
+        self.file_missing = !exists;
+        self.file_missing
+    }
+}
+
+pub fn strip_magnet_suffix(s: &str) -> String {
+    s.trim_end()
+        .strip_suffix(" [Magnet]")
+        .or_else(|| s.trim_end().strip_suffix("[Magnet]"))
+        .map(|v| v.trim_end().to_string())
+        .unwrap_or_else(|| s.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -773,6 +773,25 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 p.alpha(p.rose, 36),
                                                 Some(Stroke::new(1.0, p.alpha(p.rose, 90))),
                                             );
+                                        } else if task.status == TaskStatus::Completed
+                                            && !task.missing_files.is_empty()
+                                        {
+                                            let checked_total =
+                                                task.files.iter().filter(|f| f.checked).count().max(task.missing_files.len());
+                                            let partial_label = format!(
+                                                "{} ({}/{})",
+                                                t!("task_files_partial_missing"),
+                                                task.missing_files.len(),
+                                                checked_total
+                                            );
+                                            inline_badge(
+                                                ui,
+                                                &partial_label,
+                                                egui::FontId::proportional(px(10.0)),
+                                                p.amber,
+                                                p.alpha(p.amber, 36),
+                                                Some(Stroke::new(1.0, p.alpha(p.amber, 90))),
+                                            );
                                         }
                                     },
                                 );
@@ -844,8 +863,16 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     if let Some(ts) = task.completed_at {
                                         let time_str = windm_platform::format_local_timestamp(ts);
                                         if !time_str.is_empty() {
+                                            let mut text = format!("・{} {time_str}", t!("task_completed_at"));
+                                            if let Some(ms) = task.elapsed_ms {
+                                                text.push_str(&format!(
+                                                    " ({} {})",
+                                                    t!("task_elapsed"),
+                                                    format_duration_hms(ms)
+                                                ));
+                                            }
                                             ui.label(
-                                                RichText::new(time_str)
+                                                RichText::new(text)
                                                     .monospace()
                                                     .size(meta_size)
                                                     .color(p.text_muted),
@@ -939,7 +966,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 .color(p.text_secondary),
                                             );
                                             if task.seeding {
-                                                ui.add_space(px(4.0));
+                                                ui.add_space(px(6.0));
                                                 let seed_text = format!(
                                                     "{} ↑ {} · {} {:.2}",
                                                     t!("task_seeding"),
@@ -947,14 +974,22 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                     t!("task_share_ratio"),
                                                     task.share_ratio
                                                 );
-                                                inline_badge(
-                                                    ui,
-                                                    &seed_text,
-                                                    egui::FontId::monospace(px(10.5)),
-                                                    p.emerald,
-                                                    p.alpha(p.emerald, 32),
-                                                    None,
-                                                );
+                                                let font = egui::FontId::proportional(px(10.0));
+                                                let galley = ui.painter().layout_no_wrap(seed_text, font, p.emerald);
+                                                let pad_x = px(6.0);
+                                                let badge_sz = vec2(galley.size().x + pad_x * 2.0, galley.size().y + px(2.0));
+                                                let (rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
+                                                if ui.is_rect_visible(rect) {
+                                                    // Align vertically with sibling right-aligned labels.
+                                                    let y_shift = -px(1.0);
+                                                    let drawn = rect.translate(vec2(0.0, y_shift));
+                                                    ui.painter().rect_filled(drawn, CornerRadius::same(4), p.alpha(p.emerald, 30));
+                                                    let text_pos = pos2(
+                                                        drawn.center().x - galley.size().x * 0.5,
+                                                        drawn.center().y - galley.size().y * 0.5,
+                                                    );
+                                                    ui.painter().galley(text_pos, galley, p.emerald);
+                                                }
                                             }
                                         }
                                     }
@@ -1232,4 +1267,16 @@ pub fn proto_badge(ui: &mut Ui, p: &crate::theme::Palette, proto: Protocol) {
         Protocol::Magnet => t!("proto_magnet"),
     };
     status_badge(ui, p, label.as_ref(), color);
+}
+
+fn format_duration_hms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
 }

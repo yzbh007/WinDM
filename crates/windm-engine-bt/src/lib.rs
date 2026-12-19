@@ -25,6 +25,7 @@ pub enum BtEngineError {
 #[derive(Debug, Clone)]
 pub struct BtTaskSnapshot {
     pub name: Option<String>,
+    pub output_dir: Option<String>,
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
     pub uploaded_bytes: u64,
@@ -45,6 +46,7 @@ pub struct BtManager {
     session: Arc<Session>,
     api: Api,
     handles: RwLock<HashMap<String, Arc<ManagedTorrent>>>,
+    output_dirs: RwLock<HashMap<String, PathBuf>>,
 }
 
 impl BtManager {
@@ -63,6 +65,7 @@ impl BtManager {
             session,
             api,
             handles: RwLock::new(HashMap::new()),
+            output_dirs: RwLock::new(HashMap::new()),
         })
     }
 
@@ -106,34 +109,61 @@ impl BtManager {
         }
 
         let _ = std::fs::create_dir_all(&output_dir);
-        let add = if Path::new(source).is_file() {
+        let probe_add = if Path::new(source).is_file() {
             AddTorrent::from_local_filename(source).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
         } else {
             AddTorrent::from_url(source)
         };
 
-        let opts = AddTorrentOptions {
+        let probe_opts = AddTorrentOptions {
+            list_only: true,
             output_folder: Some(output_dir.to_string_lossy().into_owned()),
-            overwrite: true,
-            only_files,
             ..Default::default()
         };
 
-        let resp = self
+        let probe_resp = self
             .session
-            .add_torrent(add, Some(opts))
+            .add_torrent(probe_add, Some(probe_opts))
             .await
             .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
 
-        let handle = match resp {
-            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
-            AddTorrentResponse::ListOnly(_) => {
-                return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
+        let (resolved_dir, handle) = match probe_resp {
+            AddTorrentResponse::AlreadyManaged(_, h) => (output_dir.clone(), h),
+            AddTorrentResponse::Added(_, h) => (output_dir.clone(), h),
+            AddTorrentResponse::ListOnly(meta) => {
+                let resolved_dir = resolve_bt_output_dir(&output_dir, &meta.info);
+                let _ = std::fs::create_dir_all(&resolved_dir);
+                let final_opts = AddTorrentOptions {
+                    output_folder: Some(resolved_dir.to_string_lossy().into_owned()),
+                    overwrite: true,
+                    only_files,
+                    initial_peers: if meta.seen_peers.is_empty() {
+                        None
+                    } else {
+                        Some(meta.seen_peers)
+                    },
+                    ..Default::default()
+                };
+                let resp = self
+                    .session
+                    .add_torrent(AddTorrent::TorrentFileBytes(meta.torrent_bytes), Some(final_opts))
+                    .await
+                    .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+                let h = match resp {
+                    AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+                    AddTorrentResponse::ListOnly(_) => {
+                        return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
+                    }
+                };
+                (resolved_dir, h)
             }
         };
 
         if let Ok(mut map) = self.handles.write() {
             map.insert(task_id.to_string(), handle);
+        }
+        if let Ok(mut dirs) = self.output_dirs.write() {
+            dirs.insert(task_id.to_string(), resolved_dir);
         }
         Ok(())
     }
@@ -169,6 +199,9 @@ impl BtManager {
 
     pub async fn remove(&self, task_id: &str, delete_files: bool) -> Result<(), BtEngineError> {
         let handle = self.handles.write().ok().and_then(|mut m| m.remove(task_id));
+        if let Ok(mut dirs) = self.output_dirs.write() {
+            dirs.remove(task_id);
+        }
         if let Some(h) = handle {
             let _ = self.session.delete(h.id().into(), delete_files).await;
         }
@@ -302,8 +335,15 @@ impl BtManager {
             })
             .unwrap_or_default();
 
+        let output_dir = self
+            .output_dirs
+            .read()
+            .ok()
+            .and_then(|m| m.get(task_id).map(|p| p.to_string_lossy().into_owned()));
+
         Some(BtTaskSnapshot {
             name: handle.name(),
+            output_dir,
             total_bytes: stats.total_bytes,
             downloaded_bytes: stats.progress_bytes,
             uploaded_bytes: stats.uploaded_bytes,
@@ -320,4 +360,57 @@ impl BtManager {
             error: stats.error,
         })
     }
+}
+
+fn resolve_bt_output_dir<B: AsRef<[u8]>>(
+    base_dir: &Path,
+    info: &librqbit::ValidatedTorrentMetaV1Info<B>,
+) -> PathBuf {
+    let mut file_count = 0usize;
+    let mut common_top: Option<String> = None;
+    let mut all_share_top = true;
+
+    for fd in info.iter_file_details() {
+        file_count += 1;
+        let parts: Vec<String> = fd
+            .filename
+            .iter_components()
+            .map(|c| c.into_owned())
+            .collect();
+        if parts.len() < 2 {
+            all_share_top = false;
+            continue;
+        }
+        let top = &parts[0];
+        match &common_top {
+            None => common_top = Some(top.clone()),
+            Some(prev) if prev == top => {}
+            Some(_) => all_share_top = false,
+        }
+    }
+
+    if file_count > 1 && !all_share_top {
+        let raw_name = info
+            .name()
+            .map(|n| n.into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "torrent".to_string());
+        let folder = sanitize_folder_name(&raw_name);
+        if !folder.is_empty() {
+            return base_dir.join(folder);
+        }
+    }
+    base_dir.to_path_buf()
+}
+
+fn sanitize_folder_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    cleaned.trim().trim_end_matches('.').to_string()
 }

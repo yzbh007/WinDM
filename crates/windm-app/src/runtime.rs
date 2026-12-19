@@ -20,6 +20,7 @@ use windm_storage::{StorageDb, compute_sha256_file, default_db_path, remove_file
 struct RunningTaskControl {
     pause_tx: watch::Sender<bool>,
     cancel_tx: watch::Sender<bool>,
+    last_flushed: std::time::Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,7 @@ pub struct EngineRuntime {
     db: Arc<StorageDb>,
     rate_limiter: Arc<RateLimiter>,
     running: HashMap<String, RunningTaskControl>,
+    pending_elapsed: HashMap<String, u64>,
     bt_manager: Arc<tokio::sync::OnceCell<Arc<BtManager>>>,
     bt_poller_started: Arc<std::sync::atomic::AtomicBool>,
     event_tx: mpsc::Sender<RuntimeEvent>,
@@ -104,6 +106,7 @@ impl EngineRuntime {
             db: Arc::new(db),
             rate_limiter: Arc::new(RateLimiter::new(0)),
             running: HashMap::new(),
+            pending_elapsed: HashMap::new(),
             bt_manager: Arc::new(tokio::sync::OnceCell::new()),
             bt_poller_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             event_tx,
@@ -141,7 +144,7 @@ impl EngineRuntime {
             } else if task.status == TaskStatus::Queued && !settings.auto_resume {
                 task.status = TaskStatus::Paused;
             } else if task.status == TaskStatus::Completed {
-                task.file_missing = !Path::new(&task.path).exists();
+                task.refresh_file_presence();
             }
         }
         (settings, tasks)
@@ -172,8 +175,46 @@ impl EngineRuntime {
         self.running.len()
     }
 
+    pub fn checkpoint_elapsed(&mut self, tasks: &mut [Task]) {
+        let now = std::time::Instant::now();
+        for (task_id, ctrl) in &mut self.running {
+            let delta = now.saturating_duration_since(ctrl.last_flushed).as_millis() as u64;
+            ctrl.last_flushed = now;
+            if delta > 0
+                && let Some(t) = tasks.iter_mut().find(|t| &t.id == task_id)
+            {
+                t.elapsed_ms = Some(t.elapsed_ms.unwrap_or(0).saturating_add(delta));
+            }
+        }
+    }
+
+    fn take_elapsed_ms(&mut self, task_id: &str) -> Option<u64> {
+        let from_running = self
+            .running
+            .remove(task_id)
+            .map(|ctrl| ctrl.last_flushed.elapsed().as_millis() as u64);
+        let from_pending = self.pending_elapsed.remove(task_id);
+        match (from_running, from_pending) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    fn apply_elapsed_ms(task: &mut Task, delta: Option<u64>) {
+        if let Some(d) = delta {
+            task.elapsed_ms = Some(task.elapsed_ms.unwrap_or(0).saturating_add(d));
+        }
+    }
+
     pub fn pause_task(&mut self, task_id: &str) {
         if let Some(ctrl) = self.running.remove(task_id) {
+            let delta = ctrl.last_flushed.elapsed().as_millis() as u64;
+            if delta > 0 {
+                let entry = self.pending_elapsed.entry(task_id.to_string()).or_insert(0);
+                *entry = entry.saturating_add(delta);
+            }
             let _ = ctrl.pause_tx.send(true);
         }
         let bt_cell = Arc::clone(&self.bt_manager);
@@ -186,6 +227,7 @@ impl EngineRuntime {
     }
 
     pub fn cancel_and_cleanup(&mut self, task_id: &str, part_path: String) {
+        self.pending_elapsed.remove(task_id);
         if let Some(ctrl) = self.running.remove(task_id) {
             let _ = ctrl.cancel_tx.send(true);
         }
@@ -387,8 +429,14 @@ impl EngineRuntime {
     fn spawn_http_worker(&mut self, task: &Task, settings: &AppSettings) {
         let (pause_tx, pause_rx) = watch::channel(false);
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.running
-            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+        self.running.insert(
+            task.id.clone(),
+            RunningTaskControl {
+                pause_tx,
+                cancel_tx,
+                last_flushed: std::time::Instant::now(),
+            },
+        );
 
         let req = HttpDownloadRequest {
             task_id: task.id.clone(),
@@ -456,8 +504,14 @@ impl EngineRuntime {
     fn spawn_ftp_worker(&mut self, task: &Task, settings: &AppSettings) {
         let (pause_tx, pause_rx) = watch::channel(false);
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.running
-            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+        self.running.insert(
+            task.id.clone(),
+            RunningTaskControl {
+                pause_tx,
+                cancel_tx,
+                last_flushed: std::time::Instant::now(),
+            },
+        );
 
         let req = FtpDownloadRequest {
             task_id: task.id.clone(),
@@ -514,8 +568,14 @@ impl EngineRuntime {
     fn spawn_bt_worker(&mut self, task: &Task, settings: &AppSettings) {
         let (pause_tx, _pause_rx) = watch::channel(false);
         let (cancel_tx, _cancel_rx) = watch::channel(false);
-        self.running
-            .insert(task.id.clone(), RunningTaskControl { pause_tx, cancel_tx });
+        self.running.insert(
+            task.id.clone(),
+            RunningTaskControl {
+                pause_tx,
+                cancel_tx,
+                last_flushed: std::time::Instant::now(),
+            },
+        );
 
         let bt_cell = Arc::clone(&self.bt_manager);
         let poller_started = Arc::clone(&self.bt_poller_started);
@@ -660,10 +720,23 @@ impl EngineRuntime {
                         if let Some(real_name) = snapshot.name
                             && !real_name.is_empty()
                         {
+                            let clean_real = windm_core::strip_magnet_suffix(&real_name);
+                            if let Some(out_dir) = &snapshot.output_dir {
+                                if snapshot.files.len() > 1 {
+                                    t.path = out_dir.clone();
+                                } else {
+                                    t.path = Path::new(out_dir).join(&clean_real).to_string_lossy().into_owned();
+                                }
+                            } else if let Some(parent) = Path::new(&t.path).parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                t.path = parent.join(&clean_real).to_string_lossy().into_owned();
+                            }
                             t.name = real_name;
                         }
                         if let Some(err) = snapshot.error {
-                            self.running.remove(&task_id);
+                            let delta = self.take_elapsed_ms(&task_id);
+                            Self::apply_elapsed_ms(t, delta);
                             t.status = TaskStatus::Failed;
                             t.down_speed = 0.0;
                             t.up_speed = 0.0;
@@ -707,12 +780,13 @@ impl EngineRuntime {
                         t.connections = snapshot.connections;
 
                         if snapshot.finished && t.status != TaskStatus::Completed {
-                            self.running.remove(&task_id);
+                            let delta = self.take_elapsed_ms(&task_id);
+                            Self::apply_elapsed_ms(t, delta);
                             t.status = TaskStatus::Completed;
                             t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;
                             t.seeding = true;
-                            t.file_missing = false;
+                            t.refresh_file_presence();
                             t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             if settings.sound_notify {
                                 play_completion_chime();
@@ -728,8 +802,9 @@ impl EngineRuntime {
                     total_bytes,
                     negotiated_proto,
                 } => {
-                    self.running.remove(&task_id);
+                    let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        Self::apply_elapsed_ms(t, delta);
                         t.total_bytes = total_bytes;
                         t.downloaded_bytes = total_bytes;
                         t.sync_mb_from_bytes();
@@ -771,8 +846,9 @@ impl EngineRuntime {
                     }
                 }
                 RuntimeEvent::Paused { task_id } => {
-                    self.running.remove(&task_id);
+                    let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        Self::apply_elapsed_ms(t, delta);
                         if t.status == TaskStatus::Active {
                             t.status = TaskStatus::Paused;
                         }
@@ -783,8 +859,9 @@ impl EngineRuntime {
                     need_save = true;
                 }
                 RuntimeEvent::Failed { task_id, error } => {
-                    self.running.remove(&task_id);
+                    let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        Self::apply_elapsed_ms(t, delta);
                         t.status = TaskStatus::Failed;
                         t.down_speed = 0.0;
                         t.connections.clear();

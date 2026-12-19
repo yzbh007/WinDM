@@ -52,9 +52,8 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
             let body_pad = px_i8(12);
             Frame::NONE.inner_margin(Margin::same(body_pad)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(px(8.0), px(7.0));
-                // Frame::show advances top cursor by body_pad but does not shrink max_rect.bottom
-                // by bottom margin; subtract body_pad + 2px stroke/rounding tolerance so top & bottom margins match.
-                let body_h = (ui.available_height() - body_pad as f32 - 2.0).max(px(100.0));
+                // Frame::inner_margin already shrinks max_rect by both top and bottom padding.
+                let body_h = ui.available_height().max(px(100.0));
 
                 if app.inspector_tab == InspectorTab::Overview {
                     let Some(id) = selected_id else {
@@ -106,8 +105,11 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                 let mut bt_file_update: Option<(String, Vec<usize>)> = None;
                                 if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
                                     let is_p2p = task.proto.is_p2p();
+                                    let is_completed = task.status == TaskStatus::Completed;
                                     let mut any_changed = false;
                                     for file in &mut task.files {
+                                        let is_file_missing = is_completed
+                                            && task.missing_files.iter().any(|m| m == &file.name);
                                         Frame::NONE
                                             .fill(p.bg_card)
                                             .stroke(Stroke::new(1.0, p.border))
@@ -124,7 +126,9 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                     let mut rt = RichText::new(&file.name)
                                                         .monospace()
                                                         .size(font_size::monospace());
-                                                    if file.checked {
+                                                    if is_file_missing {
+                                                        rt = rt.strikethrough().color(p.rose);
+                                                    } else if file.checked {
                                                         rt = rt.color(p.text_primary);
                                                     } else {
                                                         rt = rt.strikethrough().color(p.text_muted);
@@ -141,6 +145,20 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                     {
                                                         file.checked = !file.checked;
                                                         file_toggled = true;
+                                                    }
+                                                    if is_file_missing {
+                                                        Frame::NONE
+                                                            .fill(p.alpha(p.rose, 32))
+                                                            .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
+                                                            .corner_radius(CornerRadius::same(4))
+                                                            .inner_margin(Margin::symmetric(px_i8(5), px_i8(1)))
+                                                            .show(ui, |ui| {
+                                                                ui.label(
+                                                                    RichText::new(t!("inspector_file_missing").as_ref())
+                                                                        .size(px(10.0))
+                                                                        .color(p.rose),
+                                                                );
+                                                            });
                                                     }
                                                     if file_toggled {
                                                         any_changed = true;
@@ -303,8 +321,13 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                             |ui| {
                                 if use_segment_bar {
                                     legend_dot(ui, p.bg_elevated, &t!("inspector_legend_unfetched"), p.text_muted);
-                                    legend_dot(ui, p.sky, &t!("inspector_legend_downloading"), p.text_muted);
-                                    legend_dot(ui, p.sky_btn_hover, &t!("inspector_legend_done"), p.text_muted);
+                                    legend_gradient_dot(
+                                        ui,
+                                        SEG_GRADIENT_TOP,
+                                        SEG_GRADIENT_BOTTOM,
+                                        &t!("inspector_legend_downloaded"),
+                                        p.text_muted,
+                                    );
                                 } else {
                                     legend_dot(ui, p.bg_hover, &t!("inspector_legend_pending"), p.text_muted);
                                     legend_dot(ui, p.cyan, &t!("inspector_legend_writing"), p.text_muted);
@@ -507,8 +530,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                                         .color(p.text_muted),
                                                 )
                                                 .truncate(),
-                                            )
-                                            .on_hover_text(&task.url);
+                                            );
                                         });
 
                                         let copy_id = ui.scope_id().with(("url_copied", &task.id));
@@ -523,10 +545,10 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                                 .request_repaint_after(std::time::Duration::from_secs_f64(rem));
                                         }
 
-                                        let (icon, fg, hover_fg) = if is_copied {
-                                            (Icon::Check, p.emerald, p.emerald)
+                                        let (icon, fg, hover_fg, copy_tip) = if is_copied {
+                                            (Icon::Check, p.emerald, p.emerald, t!("inspector_copied"))
                                         } else {
-                                            (Icon::Copy, p.text_muted, p.sky)
+                                            (Icon::Copy, p.text_muted, p.sky, t!("inspector_copy_url"))
                                         };
                                         if icon_button(
                                             ui,
@@ -536,7 +558,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                             hover_fg,
                                             Color32::TRANSPARENT,
                                             p.bg_elevated,
-                                            "",
+                                            copy_tip.as_ref(),
                                         )
                                         .clicked()
                                         {
@@ -573,17 +595,17 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
 
 fn render_segment_progress_bar(ui: &mut Ui, p: &crate::theme::Palette, task: &Task, area: Rect) {
     let total = task.total_bytes.max(1);
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
     let bar_h = area.height().clamp(px(16.0), px(26.0));
-    let bar_rect = Rect::from_center_size(area.center(), vec2(area.width(), bar_h));
-    let radius = CornerRadius::same(4);
-
-    ui.painter().rect(
-        bar_rect,
-        radius,
-        p.bg_elevated,
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Inside,
+    let raw_rect = Rect::from_center_size(area.center(), vec2(area.width(), bar_h));
+    let bar_rect = Rect::from_min_max(
+        pos2(snap(raw_rect.left()), snap(raw_rect.top())),
+        pos2(snap(raw_rect.right()), snap(raw_rect.bottom())),
     );
+    let radius = CornerRadius::ZERO;
+
+    ui.painter().rect_filled(bar_rect, radius, p.bg_elevated);
 
     let fallback_seg;
     let segments: &[SegmentState] = if task.segments.is_empty() {
@@ -603,7 +625,7 @@ fn render_segment_progress_bar(ui: &mut Ui, p: &crate::theme::Palette, task: &Ta
         &task.segments
     };
 
-    let inner = bar_rect.shrink(1.0);
+    let inner = bar_rect;
     let painter = ui.painter().with_clip_rect(inner);
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let mut hovered_tip: Option<String> = None;
@@ -630,9 +652,14 @@ fn render_segment_progress_bar(ui: &mut Ui, p: &crate::theme::Palette, task: &Ta
         };
         let fill_w = seg_w * frac;
         if fill_w > 0.0 {
-            let fill_rect = Rect::from_min_max(pos2(x0, inner.top()), pos2(x0 + fill_w, inner.bottom()));
-            let fill_col = if is_done { p.sky_btn_hover } else { p.sky };
-            painter.rect_filled(fill_rect, 0.0, fill_col);
+            // Extend 0.5 physical px vertically so the raw mesh never drops the bottom pixel row
+            // under top-left rasterization; the border drawn last covers the exact edge.
+            let eps = 0.5 / ppp;
+            let fill_rect = Rect::from_min_max(
+                pos2(snap(x0), inner.top() - eps),
+                pos2(snap(x0 + fill_w), inner.bottom() + eps),
+            );
+            paint_vertical_gradient(&painter, fill_rect, SEG_GRADIENT_TOP, SEG_GRADIENT_BOTTOM);
         }
 
         if seg.start > 0 && x0 > inner.left() + 1.0 {
@@ -661,16 +688,50 @@ fn render_segment_progress_bar(ui: &mut Ui, p: &crate::theme::Palette, task: &Ta
         }
     }
 
+    // Draw border last so segments sit flush against it with no bottom gap.
+    ui.painter().rect_stroke(
+        bar_rect,
+        radius,
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Outside,
+    );
+
     if let Some(tip) = hovered_tip {
         ui.interact(bar_rect, ui.scope_id().with("seg_bar_hover"), Sense::hover())
             .on_hover_text(tip);
     }
 }
 
+const SEG_GRADIENT_TOP: Color32 = Color32::from_rgb(0x0b, 0x4c, 0xb8);
+const SEG_GRADIENT_BOTTOM: Color32 = Color32::from_rgb(0x19, 0xa7, 0xe6);
+
+fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn legend_dot(ui: &mut Ui, color: Color32, label: &str, text_color: Color32) {
     ui.label(RichText::new(label).size(font_size::small()).color(text_color));
     let (r, _) = ui.allocate_exact_size(vec2(px(8.5), px(8.5)), Sense::hover());
     ui.painter().rect_filled(r, 2.0, color);
+}
+
+fn legend_gradient_dot(ui: &mut Ui, top: Color32, bottom: Color32, label: &str, text_color: Color32) {
+    ui.label(RichText::new(label).size(font_size::small()).color(text_color));
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let (r, _) = ui.allocate_exact_size(vec2(px(8.5), px(8.5)), Sense::hover());
+    let sr = Rect::from_min_max(
+        pos2(snap(r.left()), snap(r.top())),
+        pos2(snap(r.right()), snap(r.bottom())),
+    );
+    paint_vertical_gradient(ui.painter(), sr, top, bottom);
 }
 
 fn render_connections(app: &WinDmApp, ui: &mut Ui, task: &Task) {

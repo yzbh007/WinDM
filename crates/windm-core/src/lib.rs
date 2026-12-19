@@ -12,7 +12,7 @@ pub use engine::{EngineCommand, EngineEvent, MockEngine};
 pub use format::{format_eta, format_size_bytes, format_size_mb, format_speed_mbps};
 pub use model::{
     BucketState, CompletedProtoFilter, ConnectionInfo, DownloadingStatusFilter, FileEntry, InspectorTab, NavView,
-    Protocol, SegmentState, Task, TaskStatus,
+    Protocol, SegmentState, Task, TaskStatus, strip_magnet_suffix,
 };
 pub use queue::{prioritize_task, reorder_task, schedule_queue};
 pub use rate_limit::RateLimiter;

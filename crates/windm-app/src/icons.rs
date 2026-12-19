@@ -114,8 +114,12 @@ pub fn icon_button(
             if hovered { hover_color } else { icon_color },
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    }
 }
 
 /// Paint a crisp vector country flag inside `rect` (recommended aspect ~3:2, e.g. 18x12),

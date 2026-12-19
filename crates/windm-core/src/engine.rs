@@ -124,6 +124,7 @@ impl Task {
             auth_pass,
             segments: Vec::new(),
             file_missing: false,
+            missing_files: Vec::new(),
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),
@@ -182,8 +183,10 @@ impl MockEngine {
                 server_country_code: None,
                 server_latency_ms: None,
                 completed_at: None,
+                elapsed_ms: None,
                 segments: Vec::new(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -241,6 +244,7 @@ impl MockEngine {
                 path: format!("{dir}\\Blender_4.5_OpenMovie"),
                 hash_algo: "SHA-256 (BT v2)".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.18,
                 error_msg: String::new(),
@@ -319,6 +323,7 @@ impl MockEngine {
                 path: format!("{dir}\\Fedora-Workstation-43-x86_64.iso"),
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -359,6 +364,7 @@ impl MockEngine {
                 path: format!("{dir}\\CUDA_Toolkit_13.1_win64_local.exe"),
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -392,6 +398,7 @@ impl MockEngine {
                 path: format!("{dir}\\apache-age-1.1.0-src.tar.gz"),
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -425,6 +432,7 @@ impl MockEngine {
                 path: format!("{dir}\\Rust_Dataset"),
                 hash_algo: "SHA-1 (SIMD)".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.05,
                 error_msg: String::new(),
@@ -466,6 +474,7 @@ impl MockEngine {
                 path: format!("{dir}\\Internal_Mirror_Build_20261214.tar.gz"),
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: "连接超时 (530 / ETIMEDOUT)".into(),
@@ -549,6 +558,7 @@ impl MockEngine {
                 path: format!("{dir}\\LLVM-21.0.0-win64-toolchain.7z"),
                 hash_algo: "SHA-256 (校验通过)".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -582,6 +592,7 @@ impl MockEngine {
                 path: format!("{dir}\\Archive_FTP_Logs_2026Q3.tar.xz"),
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -615,6 +626,7 @@ impl MockEngine {
                 path: format!("{dir}\\Old_Windows_SDK_Preview.iso"),
                 hash_algo: "SHA-256".into(),
                 file_missing: true,
+                missing_files: Vec::new(),
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -694,6 +706,7 @@ impl MockEngine {
             path: format!("{dir}\\{name}"),
             hash_algo: "SHA-256 (SHA-NI)".into(),
             file_missing: false,
+            missing_files: Vec::new(),
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),
@@ -856,7 +869,7 @@ fn extract_magnet_dn(raw: &str) -> Option<String> {
     if val.is_empty() {
         return None;
     }
-    Some(format!("{} [Magnet]", percent_decode_simple(val)))
+    Some(percent_decode_simple(val))
 }
 
 fn percent_decode_simple(s: &str) -> String {

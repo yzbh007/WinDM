@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
@@ -246,8 +245,7 @@ impl WinDmApp {
         let mut missing = 0usize;
         for task in &mut self.tasks {
             if task.status == TaskStatus::Completed {
-                task.file_missing = !Path::new(&task.path).exists();
-                if task.file_missing {
+                if task.refresh_file_presence() {
                     missing += 1;
                 }
             }
@@ -432,6 +430,7 @@ impl WinDmApp {
             && now.saturating_duration_since(self.last_db_checkpoint) >= Duration::from_secs(5)
         {
             self.last_db_checkpoint = now;
+            self.runtime.checkpoint_elapsed(&mut self.tasks);
             self.save_tasks();
         }
     }

@@ -114,7 +114,7 @@ impl StorageDb {
             let raw = row?;
             if let Ok(mut task) = serde_json::from_str::<Task>(&raw) {
                 if task.status == TaskStatus::Completed {
-                    task.file_missing = !Path::new(&task.path).exists();
+                    task.refresh_file_presence();
                 }
                 out.push(task);
             }

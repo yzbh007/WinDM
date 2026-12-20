@@ -222,9 +222,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         t!("settings_clipboard_monitor_desc").as_ref(),
                                         |_| {},
                                     ) {
-                                        if app.settings.clipboard_monitor {
-                                            app.clipboard_watcher.reset_baseline();
-                                        }
+                                        app.clipboard_watcher
+                                            .set_enabled(app.settings.clipboard_monitor);
                                         app.save_settings();
                                     }
 

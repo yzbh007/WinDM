@@ -259,6 +259,10 @@ impl WinDmApp {
         let selected_task_id = tasks.first().map(|t| t.id.clone());
         let default_dir_disk = disk_free_space_for_path(&settings.download_dir);
         let new_task_modal = NewTaskModalState::new(&settings.download_dir);
+        let wake_ctx = cc.egui_ctx.clone();
+        let clipboard_watcher = ClipboardWatcher::new(settings.clipboard_monitor, move || {
+            wake_ctx.request_repaint();
+        });
 
         Self {
             settings,
@@ -281,7 +285,7 @@ impl WinDmApp {
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
             toasts: ToastQueue::default(),
-            clipboard_watcher: ClipboardWatcher::new(Duration::from_millis(450)),
+            clipboard_watcher,
             global_down_history: vec![0.0; 120],
             global_up_history: vec![0.0; 120],
             pending_theme_toggle: false,
@@ -552,9 +556,6 @@ impl WinDmApp {
     fn schedule_repaint(&self, ctx: &egui::Context) {
         let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if is_minimized {
-            if self.settings.clipboard_monitor {
-                ctx.request_repaint_after(Duration::from_millis(450));
-            }
             return;
         }
 
@@ -571,10 +572,6 @@ impl WinDmApp {
                 || matches!(self.new_task_modal.batch_probe.state, UrlProbeState::Probing))
         {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if self.settings.clipboard_monitor {
-            ctx.request_repaint_after(Duration::from_millis(450));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(1000));
         }
     }
 }

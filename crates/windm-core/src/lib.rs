@@ -1,5 +1,6 @@
 pub mod batch;
 pub mod engine;
+pub mod filename;
 pub mod format;
 pub mod model;
 pub mod queue;
@@ -11,6 +12,10 @@ pub use batch::{
     BatchMode, BatchSpec, detect_protocol, expand_batch_urls, match_clipboard_download_url, normalize_download_url,
 };
 pub use engine::{EngineCommand, EngineEvent, MockEngine};
+pub use filename::{
+    extract_filename_from_url, parse_content_disposition_filename, percent_decode_form, percent_decode_path,
+    sanitize_filename,
+};
 pub use format::{format_eta, format_size_bytes, format_size_mb, format_speed_mbps};
 pub use model::{
     BucketState, CompletedProtoFilter, ConnectionInfo, DownloadingStatusFilter, FileEntry, InspectorTab, NavView,

@@ -444,6 +444,7 @@ pub struct UrlProbeInfo {
     pub server_ip: Option<std::net::IpAddr>,
     pub status_code: u16,
     pub is_torrent: bool,
+    pub suggested_filename: Option<String>,
 }
 
 fn parse_content_range_total(val: &str) -> Option<u64> {
@@ -560,13 +561,14 @@ pub async fn probe_http_url(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let content_disp = opened
+    let content_disp_raw = opened
         .response
         .headers()
         .get(http::header::CONTENT_DISPOSITION)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .unwrap_or("");
+    let content_disp = content_disp_raw.to_ascii_lowercase();
+    let suggested_filename = windm_core::parse_content_disposition_filename(content_disp_raw);
     let final_path = opened
         .final_url
         .split(['?', '#'])
@@ -583,6 +585,7 @@ pub async fn probe_http_url(
         server_ip,
         status_code: opened.response.status().as_u16(),
         is_torrent,
+        suggested_filename,
     })
 }
 

@@ -1017,10 +1017,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         UrlProbeResult::Direct {
                             country_code,
                             latency_ms,
+                            suggested_filename,
                             ..
                         } => {
                             task.server_country_code = country_code.clone();
                             task.server_latency_ms = Some(*latency_ms);
+                            if let Some(fname) = suggested_filename {
+                                let sanitized = windm_core::sanitize_filename(fname);
+                                if !sanitized.is_empty() {
+                                    let dir = save_dir.trim_end_matches(['\\', '/']);
+                                    task.name = sanitized.clone();
+                                    task.path = format!("{dir}\\{sanitized}");
+                                    if let Some(first) = task.files.first_mut() {
+                                        first.name = sanitized;
+                                    }
+                                }
+                            }
                         }
                         UrlProbeResult::Torrent(tp) => {
                             let keep_magnet = task.proto == Protocol::Magnet;
@@ -1479,6 +1491,7 @@ fn render_probe_info_card(
                     total_bytes,
                     country_code,
                     latency_ms,
+                    ..
                 }) => {
                     let size_str = match total_bytes {
                         Some(b) if *b > 0 => format_size_bytes(*b),

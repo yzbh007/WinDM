@@ -31,6 +31,7 @@ pub enum UrlProbeResult {
         total_bytes: Option<u64>,
         country_code: Option<String>,
         latency_ms: u64,
+        suggested_filename: Option<String>,
     },
     Torrent(TorrentPreview),
 }
@@ -1151,6 +1152,7 @@ impl EngineRuntime {
                             total_bytes: info.total_bytes,
                             country_code: info.server_ip.and_then(lookup_country_code),
                             latency_ms: info.latency_ms,
+                            suggested_filename: info.suggested_filename,
                         }),
                         Err(e) => Err(e),
                     }
@@ -1160,6 +1162,7 @@ impl EngineRuntime {
                         total_bytes: info.total_bytes,
                         country_code: info.server_ip.and_then(lookup_country_code),
                         latency_ms: info.latency_ms,
+                        suggested_filename: None,
                     }),
                     Err(e) => Err(e),
                 },

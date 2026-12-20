@@ -74,21 +74,11 @@ impl Task {
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("Torrent_{id}"))
         } else {
-            raw_url
-                .split(['/', '\\'])
-                .rfind(|s| !s.is_empty())
-                .map(|s| s.split(['?', '#']).next().unwrap_or(s).to_string())
-                .filter(|s| !s.is_empty())
+            crate::filename::extract_filename_from_url(raw_url)
                 .unwrap_or_else(|| format!("download_{id}.bin"))
         };
 
-        let sanitized_name: String = name
-            .chars()
-            .map(|c| match c {
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-                _ => c,
-            })
-            .collect();
+        let sanitized_name = crate::filename::sanitize_filename(&name);
 
         let total_pieces = if proto.is_p2p() { 96 } else { u32::from(threads.max(1)) };
         let base_proto = match proto {
@@ -698,10 +688,7 @@ impl MockEngine {
         let name = if proto == Protocol::Magnet {
             extract_magnet_dn(raw).unwrap_or_else(|| format!("Magnet_Resource_{}", 1000 + (self.rng.next_u64() % 9000)))
         } else {
-            raw.split('/')
-                .rfind(|s| !s.is_empty())
-                .map(|s| s.split('?').next().unwrap_or(s).to_string())
-                .filter(|s| !s.is_empty())
+            crate::filename::extract_filename_from_url(raw)
                 .unwrap_or_else(|| "Download_Asset.bin".to_string())
         };
 
@@ -908,31 +895,5 @@ fn extract_magnet_dn(raw: &str) -> Option<String> {
     if val.is_empty() {
         return None;
     }
-    Some(percent_decode_simple(val))
-}
-
-fn percent_decode_simple(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                && let Ok(v) = u8::from_str_radix(hex, 16)
-            {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-            out.push(bytes[i]);
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(crate::filename::percent_decode_form(val))
 }

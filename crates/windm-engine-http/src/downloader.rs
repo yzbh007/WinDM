@@ -1,8 +1,10 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::BytesMut;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use thiserror::Error;
@@ -78,6 +80,8 @@ struct WorkerView {
 
 struct WorkPool {
     segments: Vec<SegmentState>,
+    seg_ends: Vec<Arc<AtomicU64>>,
+    seg_downloaded: Vec<Arc<AtomicU64>>,
     assigned: Vec<Option<usize>>, // segment_idx -> worker_id
     workers: Vec<WorkerView>,
     total_bytes: u64,
@@ -86,6 +90,14 @@ struct WorkPool {
 impl WorkPool {
     fn new(segments: Vec<SegmentState>, total_bytes: u64, worker_count: usize) -> Self {
         let n_seg = segments.len();
+        let seg_ends = segments
+            .iter()
+            .map(|s| Arc::new(AtomicU64::new(s.end)))
+            .collect();
+        let seg_downloaded = segments
+            .iter()
+            .map(|s| Arc::new(AtomicU64::new(s.downloaded)))
+            .collect();
         let workers = (0..worker_count)
             .map(|i| WorkerView {
                 id: i + 1,
@@ -100,14 +112,24 @@ impl WorkPool {
             .collect();
         Self {
             segments,
+            seg_ends,
+            seg_downloaded,
             assigned: vec![None; n_seg],
             workers,
             total_bytes,
         }
     }
 
+    fn sync_atomics(&mut self) {
+        for (i, seg) in self.segments.iter_mut().enumerate() {
+            seg.downloaded = self.seg_downloaded[i].load(Ordering::Relaxed);
+        }
+    }
+
     /// Claim an unassigned unfinished segment, or steal half of the largest remaining active segment!
     fn acquire_or_steal(&mut self, worker_idx: usize) -> Option<(usize, bool)> {
+        self.sync_atomics();
+
         // 1. First look for any unassigned unfinished segment
         for (i, seg) in self.segments.iter().enumerate() {
             if !seg.done && self.assigned[i].is_none() {
@@ -141,6 +163,7 @@ impl WorkPool {
         }
         let steal_start = cur + half;
         victim.end = steal_start - 1;
+        self.seg_ends[victim_idx].store(steal_start - 1, Ordering::Release);
 
         let new_id = self.segments.len();
         self.segments.push(SegmentState {
@@ -150,6 +173,8 @@ impl WorkPool {
             downloaded: 0,
             done: false,
         });
+        self.seg_ends.push(Arc::new(AtomicU64::new(old_end)));
+        self.seg_downloaded.push(Arc::new(AtomicU64::new(0)));
         self.assigned.push(Some(worker_idx));
         Some((new_id, true))
     }
@@ -427,16 +452,28 @@ where
         let negotiated_proto = negotiated_proto.clone();
         let piece_size_label = piece_size_label.clone();
         tokio::spawn(async move {
-            let mut last_t = Instant::now();
+            const SPEED_WINDOW: Duration = Duration::from_secs(2);
+            let mut window_start = Instant::now();
+            let mut samples: VecDeque<(Instant, u64)> = VecDeque::with_capacity(16);
             while !done_flag.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 let now = Instant::now();
-                let dt = now.saturating_duration_since(last_t).as_secs_f64().max(0.05);
-                last_t = now;
                 let delta = bytes_since_tick.swap(0, Ordering::Relaxed);
-                let speed_mbps = (delta as f64 / dt) / (1024.0 * 1024.0);
+                samples.push_back((now, delta));
+                while let Some(&(ts, _)) = samples.front() {
+                    if now.saturating_duration_since(ts) > SPEED_WINDOW {
+                        window_start = ts;
+                        samples.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                let elapsed = now.saturating_duration_since(window_start).as_secs_f64().max(0.2);
+                let sum_bytes: u64 = samples.iter().map(|(_, b)| *b).sum();
+                let speed_mbps = (sum_bytes as f64 / elapsed) / (1024.0 * 1024.0);
 
-                let guard = pool.lock().await;
+                let mut guard = pool.lock().await;
+                guard.sync_atomics();
                 let downloaded = guard.total_downloaded();
                 let update = HttpProgressUpdate {
                     total_bytes,
@@ -499,10 +536,16 @@ where
                     if *cancel_rx.borrow() || *pause_rx.borrow() {
                         break;
                     }
-                    let (cur_off, seg_end) = {
+                    let (seg_start, cur_off, seg_end, seg_end_atomic, seg_dl_atomic) = {
                         let guard = pool.lock().await;
                         let s = &guard.segments[seg_idx];
-                        (s.current_offset(), s.end)
+                        (
+                            s.start,
+                            s.current_offset(),
+                            s.end,
+                            Arc::clone(&guard.seg_ends[seg_idx]),
+                            Arc::clone(&guard.seg_downloaded[seg_idx]),
+                        )
                     };
                     if seg_end != u64::MAX && cur_off > seg_end {
                         let mut guard = pool.lock().await;
@@ -579,16 +622,30 @@ where
                         w.active = true;
                     }
 
+                    const LOCAL_BATCH_BYTES: usize = 512 * 1024;
+                    const LOCAL_BATCH_MAX_AGE: Duration = Duration::from_millis(150);
+                    const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(10);
                     let mut body = opened.response.into_body();
                     let mut write_offset = cur_off;
+                    let mut batch_offset = cur_off;
+                    let mut batch_buf = BytesMut::with_capacity(LOCAL_BATCH_BYTES);
+                    let mut batch_start = Instant::now();
                     let mut win_bytes = 0u64;
                     let mut win_start = Instant::now();
                     let mut stream_err = false;
 
-                    while let Some(frame_res) = body.frame().await {
+                    loop {
                         if *cancel_rx.borrow() || *pause_rx.borrow() {
                             break;
                         }
+                        let frame_res = match tokio::time::timeout(IDLE_READ_TIMEOUT, body.frame()).await {
+                            Ok(Some(res)) => res,
+                            Ok(None) => break,
+                            Err(_) => {
+                                stream_err = true;
+                                break;
+                            }
+                        };
                         let frame = match frame_res {
                             Ok(f) => f,
                             Err(_) => {
@@ -603,11 +660,8 @@ where
                             continue;
                         }
 
-                        // Respect dynamically updated `seg.end` in case another worker stole our tail!
-                        let cur_end = {
-                            let guard = pool.lock().await;
-                            guard.segments[seg_idx].end
-                        };
+                        // Lock-free check of dynamically updated `seg.end` in case another worker stole our tail
+                        let cur_end = seg_end_atomic.load(Ordering::Acquire);
                         if cur_end != u64::MAX {
                             if write_offset > cur_end {
                                 break;
@@ -624,31 +678,47 @@ where
                             tokio::time::sleep(wait).await;
                         }
 
-                        if let Err(io_err) = writer.write_at(write_offset, data).await {
-                            *fatal_err.lock().await = Some(HttpEngineError::Io(io_err));
-                            stream_err = true;
-                            break;
+                        if batch_buf.is_empty() {
+                            batch_offset = write_offset;
+                            batch_start = Instant::now();
                         }
-
+                        batch_buf.extend_from_slice(&data);
                         write_offset += len as u64;
                         win_bytes += len as u64;
                         bytes_since_tick.fetch_add(len as u64, Ordering::Relaxed);
+                        seg_dl_atomic.store(write_offset.saturating_sub(seg_start), Ordering::Relaxed);
 
-                        let mut guard = pool.lock().await;
-                        let seg_end = {
-                            let seg = &mut guard.segments[seg_idx];
-                            seg.downloaded = write_offset.saturating_sub(seg.start);
-                            seg.end
-                        };
+                        let should_flush = batch_buf.len() >= LOCAL_BATCH_BYTES
+                            || batch_start.elapsed() >= LOCAL_BATCH_MAX_AGE
+                            || (cur_end != u64::MAX && write_offset > cur_end);
+                        if should_flush {
+                            let chunk = batch_buf.split().freeze();
+                            if let Err(io_err) = writer.write_at(batch_offset, chunk).await {
+                                *fatal_err.lock().await = Some(HttpEngineError::Io(io_err));
+                                stream_err = true;
+                                break;
+                            }
+                        }
+
                         let dt = win_start.elapsed().as_secs_f64();
-                        if dt >= 0.3 {
-                            guard.workers[worker_idx].speed_bps = (win_bytes as f64 / dt) as u64;
-                            guard.workers[worker_idx].end = seg_end;
+                        if dt >= 1.0 {
+                            let speed_bps = (win_bytes as f64 / dt) as u64;
+                            let mut guard = pool.lock().await;
+                            guard.workers[worker_idx].speed_bps = speed_bps;
+                            guard.workers[worker_idx].end = cur_end;
                             win_bytes = 0;
                             win_start = Instant::now();
                         }
-                        if seg_end != u64::MAX && write_offset > seg_end {
+                        if cur_end != u64::MAX && write_offset > cur_end {
                             break;
+                        }
+                    }
+
+                    if !batch_buf.is_empty() {
+                        let chunk = batch_buf.split().freeze();
+                        if let Err(io_err) = writer.write_at(batch_offset, chunk).await {
+                            *fatal_err.lock().await = Some(HttpEngineError::Io(io_err));
+                            stream_err = true;
                         }
                     }
 
@@ -693,7 +763,8 @@ where
 
     // Emit final snapshot before checking pause/cancel/finalize
     {
-        let guard = pool.lock().await;
+        let mut guard = pool.lock().await;
+        guard.sync_atomics();
         on_progress(HttpProgressUpdate {
             total_bytes,
             downloaded_bytes: guard.total_downloaded(),

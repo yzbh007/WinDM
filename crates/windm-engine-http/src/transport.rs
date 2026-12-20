@@ -103,19 +103,22 @@ pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String>
     Ok(start.elapsed().as_millis().max(1) as u64)
 }
 
-async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpStream, String), String> {
+async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpStream, String, u64), String> {
     if proxy.mode == ProxyMode::Socks5 && !proxy.host.is_empty() {
         let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
         let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
             .await
             .map_err(|_| "SOCKS5 proxy connection timed out".to_string())?
             .map_err(|e| format!("SOCKS5 proxy connection failed: {e}"))?;
+        let _ = s.set_nodelay(true);
+        let rtt_start = Instant::now();
         socks5_handshake(&mut s, host, port, &proxy.user, &proxy.pass).await?;
+        let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
         let peer = s
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| proxy_addr);
-        return Ok((s, peer));
+        return Ok((s, peer, tcp_rtt_ms));
     }
 
     if proxy.mode == ProxyMode::Http && !proxy.host.is_empty() {
@@ -124,22 +127,35 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
             .await
             .map_err(|_| "HTTP proxy connection timed out".to_string())?
             .map_err(|e| format!("HTTP proxy connection failed: {e}"))?;
+        let _ = s.set_nodelay(true);
+        let rtt_start = Instant::now();
         http_connect_tunnel(&mut s, host, port, &proxy.user, &proxy.pass).await?;
+        let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
         let peer = s
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| proxy_addr);
-        return Ok((s, peer));
+        return Ok((s, peer, tcp_rtt_ms));
     }
 
-    let target = format!("{host}:{port}");
-    let s = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&target))
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host((host, port)))
         .await
-        .map_err(|_| format!("Connection timed out ({target})"))?
-        .map_err(|e| format!("TCP connection failed ({target}): {e}"))?;
+        .map_err(|_| format!("DNS lookup timed out ({host}:{port})"))?
+        .map_err(|e| format!("DNS lookup failed ({host}:{port}): {e}"))?
+        .collect();
+    let target_addr = addrs
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("DNS returned no addresses ({host}:{port})"))?;
+    let rtt_start = Instant::now();
+    let s = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(target_addr))
+        .await
+        .map_err(|_| format!("Connection timed out ({target_addr})"))?
+        .map_err(|e| format!("TCP connection failed ({target_addr}): {e}"))?;
+    let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
     let _ = s.set_nodelay(true);
-    let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or(target);
-    Ok((s, peer))
+    let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| target_addr.to_string());
+    Ok((s, peer, tcp_rtt_ms))
 }
 
 async fn http_connect_tunnel(
@@ -251,6 +267,7 @@ pub struct OpenedResponse {
     pub proto_label: &'static str,
     pub peer_addr: String,
     pub final_url: String,
+    pub tcp_rtt_ms: u64,
 }
 
 /// Send an HTTP/1.1 or HTTP/2 request via `hyper` + `tokio-rustls`, following up to 10 redirects.
@@ -300,16 +317,20 @@ pub async fn send_hyper_request(
             .body(Empty::<Bytes>::new())
             .map_err(|e| format!("Failed to build request: {e}"))?;
 
-        let (tcp, peer_addr) = connect_tcp(&host, port, proxy).await?;
+        let (tcp, peer_addr, tcp_rtt_ms) = connect_tcp(&host, port, proxy).await?;
 
         let (resp, proto_label) = if is_https {
             let connector = TlsConnector::from(default_h2_tls_config());
             let server_name = ServerName::try_from(host.clone())
                 .map_err(|_| format!("Invalid TLS host: {host}"))?;
-            let tls_stream = tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| "TLS handshake timed out".to_string())?
-                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            let buffered_tcp = tokio::io::BufReader::with_capacity(256 * 1024, tcp);
+            let tls_stream = tokio::time::timeout(
+                Duration::from_secs(15),
+                connector.connect(server_name, buffered_tcp),
+            )
+            .await
+            .map_err(|_| "TLS handshake timed out".to_string())?
+            .map_err(|e| format!("TLS handshake failed: {e}"))?;
 
             let negotiated_h2 = tls_stream
                 .get_ref()
@@ -319,7 +340,10 @@ pub async fn send_hyper_request(
 
             if negotiated_h2 {
                 let io = TokioIo::new(tls_stream);
-                let (mut sender, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+                let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+                    .initial_stream_window_size(4 * 1024 * 1024)
+                    .initial_connection_window_size(16 * 1024 * 1024)
+                    .handshake(io)
                     .await
                     .map_err(|e| format!("HTTP/2 handshake failed: {e}"))?;
                 tokio::spawn(async move {
@@ -332,7 +356,9 @@ pub async fn send_hyper_request(
                 (resp, "HTTP/2")
             } else {
                 let io = TokioIo::new(tls_stream);
-                let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+                let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+                    .max_buf_size(1024 * 1024)
+                    .handshake(io)
                     .await
                     .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
                 tokio::spawn(async move {
@@ -346,7 +372,9 @@ pub async fn send_hyper_request(
             }
         } else {
             let io = TokioIo::new(tcp);
-            let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+                .max_buf_size(1024 * 1024)
+                .handshake(io)
                 .await
                 .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
             tokio::spawn(async move {
@@ -381,6 +409,7 @@ pub async fn send_hyper_request(
             proto_label,
             peer_addr,
             final_url: current_url,
+            tcp_rtt_ms,
         });
     }
 
@@ -447,7 +476,6 @@ pub async fn probe_http_url(
         headers.insert(http::header::AUTHORIZATION, basic_auth_header(auth_user, auth_pass));
     }
 
-    let start = Instant::now();
     let head_res = tokio::time::timeout(
         Duration::from_secs(6),
         send_hyper_request(url, Method::HEAD, &headers, proxy),
@@ -459,7 +487,7 @@ pub async fn probe_http_url(
         Ok(resp) => resp,
         Err(e) => return Err(e),
     };
-    let mut latency_ms = start.elapsed().as_millis().max(1) as u64;
+    let mut latency_ms = opened.tcp_rtt_ms;
 
     let mut total_bytes = opened
         .response
@@ -475,14 +503,13 @@ pub async fn probe_http_url(
     {
         let mut range_headers = headers.clone();
         range_headers.insert(http::header::RANGE, HeaderValue::from_static("bytes=0-0"));
-        let r_start = Instant::now();
         if let Ok(Ok(range_opened)) = tokio::time::timeout(
             Duration::from_secs(6),
             send_hyper_request(url, Method::GET, &range_headers, proxy),
         )
         .await
         {
-            latency_ms = r_start.elapsed().as_millis().max(1) as u64;
+            latency_ms = range_opened.tcp_rtt_ms;
             let r_status = range_opened.response.status();
             let parsed_total = range_opened
                 .response

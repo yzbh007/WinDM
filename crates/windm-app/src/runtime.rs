@@ -97,8 +97,11 @@ pub struct EngineRuntime {
 
 impl EngineRuntime {
     pub fn new() -> Self {
+        let io_threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(4, 16))
+            .unwrap_or(4);
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
+            .worker_threads(io_threads)
             .enable_all()
             .thread_name("windm-io")
             .build()

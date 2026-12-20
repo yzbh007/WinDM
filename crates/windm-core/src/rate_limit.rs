@@ -1,9 +1,11 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Thread-safe token bucket rate limiter shared across active download workers.
 /// Returns the duration a caller should sleep before consuming `bytes`, or `Duration::ZERO` if unlimited.
 pub struct RateLimiter {
+    unlimited: AtomicBool,
     inner: Mutex<RateLimiterInner>,
 }
 
@@ -22,6 +24,7 @@ impl Default for RateLimiter {
 impl RateLimiter {
     pub fn new(bytes_per_sec: u64) -> Self {
         Self {
+            unlimited: AtomicBool::new(bytes_per_sec == 0),
             inner: Mutex::new(RateLimiterInner {
                 bytes_per_sec,
                 tokens: bytes_per_sec as f64,
@@ -31,6 +34,7 @@ impl RateLimiter {
     }
 
     pub fn set_limit_bytes_per_sec(&self, bytes_per_sec: u64) {
+        self.unlimited.store(bytes_per_sec == 0, Ordering::Release);
         if let Ok(mut guard) = self.inner.lock() {
             guard.bytes_per_sec = bytes_per_sec;
             guard.tokens = (bytes_per_sec as f64).min(guard.tokens.max(bytes_per_sec as f64 * 0.25));
@@ -40,6 +44,9 @@ impl RateLimiter {
 
     /// Reserve `bytes` from the bucket. If insufficient tokens, returns how long to wait.
     pub fn reserve(&self, bytes: usize) -> Duration {
+        if self.unlimited.load(Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
         let Ok(mut guard) = self.inner.lock() else {
             return Duration::ZERO;
         };

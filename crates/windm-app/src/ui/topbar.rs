@@ -3,7 +3,7 @@ use rust_i18n::t;
 use windm_core::NavView;
 
 use crate::app::WinDmApp;
-use crate::icons::{Icon, icon_button, paint_icon};
+use crate::icons::{Icon, icon_button, paint_brand_icon, paint_icon};
 use crate::theme::{font_size, layout, px, px_i8};
 
 pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
@@ -39,13 +39,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
 
                 // Brand icon + WinDM + v0.1 badge
                 let (logo_rect, _) = ui.allocate_exact_size(vec2(px(28.0), px(28.0)), Sense::hover());
-                ui.painter().rect_filled(logo_rect, CornerRadius::same(8), p.sky_btn);
-                paint_icon(
-                    ui.painter(),
-                    egui::Rect::from_center_size(logo_rect.center(), vec2(px(15.0), px(15.0))),
-                    Icon::Zap,
-                    Color32::WHITE,
-                );
+                paint_brand_icon(ui, logo_rect);
 
                 ui.label(
                     RichText::new("WinDM")

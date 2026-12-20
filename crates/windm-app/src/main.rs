@@ -107,86 +107,13 @@ fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     }
 }
 
-fn build_app_icon() -> egui::IconData {
-    // Rasterize a crisp 64x64 rounded sky-blue (#0284C7) badge with white lightning bolt
-    const SIZE: usize = 64;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let bg = [0x02u8, 0x84u8, 0xc7u8];
-    let fg = [0xffu8, 0xffu8, 0xffu8];
-    let radius = 15.0f32;
-    let half = SIZE as f32 * 0.5;
-
-    // Normalized lightning polygon matching Icon::Zap
-    let poly: [(f32, f32); 6] = [
-        (0.56 * SIZE as f32, 0.14 * SIZE as f32),
-        (0.22 * SIZE as f32, 0.54 * SIZE as f32),
-        (0.50 * SIZE as f32, 0.54 * SIZE as f32),
-        (0.42 * SIZE as f32, 0.86 * SIZE as f32),
-        (0.78 * SIZE as f32, 0.46 * SIZE as f32),
-        (0.48 * SIZE as f32, 0.46 * SIZE as f32),
-    ];
-
-    let point_in_poly = |px: f32, py: f32| -> bool {
-        let mut inside = false;
-        let mut j = poly.len() - 1;
-        for i in 0..poly.len() {
-            let (xi, yi) = poly[i];
-            let (xj, yj) = poly[j];
-            let intersect = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
-            if intersect {
-                inside = !inside;
-            }
-            j = i;
-        }
-        inside
-    };
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            // 4x4 supersampling for smooth edges
-            let mut alpha_sum = 0.0f32;
-            let mut fg_sum = 0.0f32;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let px = x as f32 + (sx as f32 + 0.5) * 0.25;
-                    let py = y as f32 + (sy as f32 + 0.5) * 0.25;
-                    let dx = (px - half).abs() - (half - 2.0 - radius);
-                    let dy = (py - half).abs() - (half - 2.0 - radius);
-                    let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
-                    if dist <= 0.0 {
-                        alpha_sum += 1.0;
-                        if point_in_poly(px, py) {
-                            fg_sum += 1.0;
-                        }
-                    }
-                }
-            }
-            let cov = alpha_sum / 16.0;
-            if cov > 0.0 {
-                let t = (fg_sum / alpha_sum.max(1.0)).clamp(0.0, 1.0);
-                let idx = (y * SIZE + x) * 4;
-                rgba[idx] = ((bg[0] as f32) * (1.0 - t) + (fg[0] as f32) * t).round() as u8;
-                rgba[idx + 1] = ((bg[1] as f32) * (1.0 - t) + (fg[1] as f32) * t).round() as u8;
-                rgba[idx + 2] = ((bg[2] as f32) * (1.0 - t) + (fg[2] as f32) * t).round() as u8;
-                rgba[idx + 3] = (cov * 255.0).round() as u8;
-            }
-        }
-    }
-
-    egui::IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
-    }
-}
-
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("WinDM — 高性能桌面下载器")
-            .with_icon(std::sync::Arc::new(build_app_icon()))
+            .with_icon(std::sync::Arc::new(icons::build_app_icon()))
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([820.0, 580.0]),
         ..Default::default()

@@ -6308,6 +6308,7 @@ dependencies = [
  "egui",
  "lucide-icons",
  "mimalloc",
+ "png",
  "raw-window-handle",
  "rust-i18n",
  "serde",

@@ -1,7 +1,56 @@
-use egui::{Align2, Color32, FontFamily, FontId, Rect, Response, Sense, Ui, Vec2, vec2};
+use egui::{Align2, Color32, FontFamily, FontId, Rect, Response, Sense, TextureHandle, TextureOptions, Ui, Vec2, vec2};
 use lucide_icons::Icon as LucideIcon;
 
 use crate::i18n::LUCIDE_FONT_FAMILY;
+
+const BRAND_ICON_64_PNG: &[u8] = include_bytes!("../assets/windm_64x64.png");
+const BRAND_ICON_256_PNG: &[u8] = include_bytes!("../assets/windm_256x256.png");
+
+/// Decode an embedded RGBA PNG into raw pixels and dimensions.
+pub fn decode_png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().expect("failed to read embedded PNG header");
+    let buf_size = reader.output_buffer_size().expect("PNG output buffer size overflow");
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).expect("failed to decode embedded PNG frame");
+    let raw = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => raw
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        other => panic!("unexpected PNG color type: {other:?}"),
+    };
+    (info.width, info.height, rgba)
+}
+
+/// Build the high-resolution window / taskbar icon from the embedded 256×256 PNG.
+pub fn build_app_icon() -> egui::IconData {
+    let (width, height, rgba) = decode_png_rgba(BRAND_ICON_256_PNG);
+    egui::IconData { rgba, width, height }
+}
+
+/// Paint the WinDM brand icon texture inside `rect`, caching the GPU texture in egui context data.
+pub fn paint_brand_icon(ui: &Ui, rect: Rect) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let ctx = ui.ctx();
+    let tex_id = egui::Id::unique("windm_brand_icon_tex");
+    let handle = ctx
+        .data(|d| d.get_temp::<TextureHandle>(tex_id))
+        .unwrap_or_else(|| {
+            let (w, h, rgba) = decode_png_rgba(BRAND_ICON_64_PNG);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            let tex = ctx.load_texture("windm_brand_icon", image, TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(tex_id, tex.clone()));
+            tex
+        });
+    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    ui.painter().image(handle.id(), rect, uv, Color32::WHITE);
+}
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

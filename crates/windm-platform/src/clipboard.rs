@@ -18,10 +18,9 @@ mod imp {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-        GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
+        GetWindowLongPtrW, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
     };
     use windows::core::w;
 
@@ -72,12 +71,7 @@ mod imp {
         on_change: Box<dyn Fn() + Send + 'static>,
     }
 
-    unsafe extern "system" fn wnd_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
+    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_CLIPBOARDUPDATE => {
                 let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ListenerState;
@@ -206,10 +200,7 @@ mod imp {
                 let _ = join.join();
                 return None;
             }
-            Some(Self {
-                hwnd,
-                join: Some(join),
-            })
+            Some(Self { hwnd, join: Some(join) })
         }
     }
 
@@ -217,12 +208,7 @@ mod imp {
         fn drop(&mut self) {
             if self.hwnd != 0 {
                 unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(self.hwnd as *mut c_void)),
-                        WM_CLOSE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                    let _ = PostMessageW(Some(HWND(self.hwnd as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
             if let Some(join) = self.join.take() {

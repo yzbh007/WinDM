@@ -8,17 +8,15 @@ use windm_core::{
     temp_part_path_for,
 };
 use windm_engine_bt::{BtManager, BtTaskSnapshot, TorrentPreview, parse_torrent_bytes};
-use windm_engine_ftp::{
-    FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task, probe_ftp_url,
-};
+use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task, probe_ftp_url};
 use windm_engine_http::{
-    HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
-    fetch_http_bytes, probe_http_url, test_proxy_connectivity,
+    HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task, fetch_http_bytes,
+    probe_http_url, test_proxy_connectivity,
 };
 use windm_platform::{lookup_country_code, play_completion_chime};
 use windm_storage::{
-    StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, move_bt_staging_to_final,
-    prune_empty_temp_dir, remove_file_if_exists,
+    StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, move_bt_staging_to_final, prune_empty_temp_dir,
+    remove_file_if_exists,
 };
 
 struct RunningTaskControl {
@@ -301,11 +299,7 @@ impl EngineRuntime {
         let Some(bt) = self.bt_manager.get().cloned() else {
             return;
         };
-        let ids: Vec<String> = task_ids
-            .iter()
-            .filter(|id| bt.has_task(id))
-            .cloned()
-            .collect();
+        let ids: Vec<String> = task_ids.iter().filter(|id| bt.has_task(id)).cloned().collect();
         if ids.is_empty() {
             return;
         }
@@ -377,7 +371,10 @@ impl EngineRuntime {
                 }
                 Err(e) => {
                     let msg = crate::i18n::localize_error_message(&e.to_string());
-                    let _ = tx.send(RuntimeEvent::Toast(format!("{}: {msg}", rust_i18n::t!("toast_sha256_failed"))));
+                    let _ = tx.send(RuntimeEvent::Toast(format!(
+                        "{}: {msg}",
+                        rust_i18n::t!("toast_sha256_failed")
+                    )));
                     let _ = tx.send(RuntimeEvent::Sha256Failed { task_id });
                 }
             }
@@ -945,9 +942,7 @@ impl EngineRuntime {
                                         }
                                         let _ = tx.send(RuntimeEvent::BtFinalized {
                                             task_id: tid,
-                                            final_path: outcome
-                                                .final_path
-                                                .map(|p| p.to_string_lossy().into_owned()),
+                                            final_path: outcome.final_path.map(|p| p.to_string_lossy().into_owned()),
                                             seeding,
                                             error: None,
                                         });
@@ -1042,10 +1037,7 @@ impl EngineRuntime {
                     need_reconcile = true;
                     need_save = true;
                 }
-                RuntimeEvent::Sha256Computed {
-                    task_id,
-                    sha256_hex,
-                } => {
+                RuntimeEvent::Sha256Computed { task_id, sha256_hex } => {
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         t.sha256_hex = Some(sha256_hex.clone());
                         t.hash_algo = format!("SHA-256 ({}…)", &sha256_hex[..12.min(sha256_hex.len())]);
@@ -1163,28 +1155,19 @@ impl EngineRuntime {
                         Err(e) => Err(e),
                     }
                 }
-                Some(Protocol::Ftp) => {
-                    match probe_ftp_url(&normalized, use_auth, &auth_user, &auth_pass).await {
-                        Ok(info) => Ok(UrlProbeResult::Direct {
-                            total_bytes: info.total_bytes,
-                            country_code: info.server_ip.and_then(lookup_country_code),
-                            latency_ms: info.latency_ms,
-                        }),
-                        Err(e) => Err(e),
-                    }
-                }
+                Some(Protocol::Ftp) => match probe_ftp_url(&normalized, use_auth, &auth_user, &auth_pass).await {
+                    Ok(info) => Ok(UrlProbeResult::Direct {
+                        total_bytes: info.total_bytes,
+                        country_code: info.server_ip.and_then(lookup_country_code),
+                        latency_ms: info.latency_ms,
+                    }),
+                    Err(e) => Err(e),
+                },
                 Some(Protocol::Bt) => {
                     let lower = normalized.to_ascii_lowercase();
                     if lower.starts_with("http://") || lower.starts_with("https://") {
-                        match fetch_http_bytes(
-                            &normalized,
-                            &proxy,
-                            use_auth,
-                            &auth_user,
-                            &auth_pass,
-                            MAX_TORRENT_BYTES,
-                        )
-                        .await
+                        match fetch_http_bytes(&normalized, &proxy, use_auth, &auth_user, &auth_pass, MAX_TORRENT_BYTES)
+                            .await
                         {
                             Ok(bytes) => parse_torrent_bytes(&bytes)
                                 .map(UrlProbeResult::Torrent)
@@ -1309,11 +1292,7 @@ async fn cleanup_bt_local_files(task_path: &str, file_names: &[String], download
 
 /// Apply `FileConflictPolicy` to a single-file task's `path` & `name`.
 /// Returns `false` if `FileConflictPolicy::Skip` decides the task should be skipped.
-pub(crate) fn resolve_task_file_conflict(
-    task: &mut Task,
-    existing_tasks: &[Task],
-    policy: FileConflictPolicy,
-) -> bool {
+pub(crate) fn resolve_task_file_conflict(task: &mut Task, existing_tasks: &[Task], policy: FileConflictPolicy) -> bool {
     if task.proto.is_p2p() {
         return true;
     }

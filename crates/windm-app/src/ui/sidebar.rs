@@ -1,4 +1,6 @@
-use egui::{Area, Color32, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Area, Color32, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+};
 use rust_i18n::t;
 use windm_core::{NavView, TaskStatus, format_speed_mbps};
 
@@ -84,16 +86,8 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
 
 fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool, pad_x: f32) {
     let p = app.palette();
-    let dl_count = app
-        .tasks
-        .iter()
-        .filter(|t| t.status.is_downloading_view())
-        .count();
-    let done_count = app
-        .tasks
-        .iter()
-        .filter(|t| t.status == TaskStatus::Completed)
-        .count();
+    let dl_count = app.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
+    let done_count = app.tasks.iter().filter(|t| t.status == TaskStatus::Completed).count();
 
     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
         ui.spacing_mut().item_spacing.y = px(4.0);
@@ -175,10 +169,14 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
         ui.horizontal(|ui| {
             ui.add_space(px(6.0));
             ui.label(
-                RichText::new(format!("{}:\\ {}", app.default_dir_disk.drive_label, t!("sidebar_free_space")))
-                    .monospace()
-                    .size(font_size::badge())
-                    .color(p.text_muted),
+                RichText::new(format!(
+                    "{}:\\ {}",
+                    app.default_dir_disk.drive_label,
+                    t!("sidebar_free_space")
+                ))
+                .monospace()
+                .size(font_size::badge())
+                .color(p.text_muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(px(4.0));
@@ -260,12 +258,7 @@ fn paint_dual_sparkline(
     if rect.width() <= 1.0 || rect.height() <= 1.0 {
         return;
     }
-    let max_val = down_data
-        .iter()
-        .chain(up_data.iter())
-        .copied()
-        .fold(10.0_f64, f64::max)
-        * 1.15;
+    let max_val = down_data.iter().chain(up_data.iter()).copied().fold(10.0_f64, f64::max) * 1.15;
 
     let draw_series = |data: &[f64], stroke_col: Color32, fill_col: Color32| {
         if data.len() < 2 {
@@ -295,14 +288,7 @@ fn paint_dual_sparkline(
     draw_series(down_data, down_stroke, down_fill);
 }
 
-fn nav_item(
-    ui: &mut Ui,
-    app: &WinDmApp,
-    icon: Icon,
-    label: &str,
-    count: Option<usize>,
-    active: bool,
-) -> bool {
+fn nav_item(ui: &mut Ui, app: &WinDmApp, icon: Icon, label: &str, count: Option<usize>, active: bool) -> bool {
     let p = app.palette();
     let desired = vec2(ui.available_width(), px(34.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
@@ -320,10 +306,8 @@ fn nav_item(
         }
 
         let fg = if active { p.sky } else { p.text_secondary };
-        let icon_rect = egui::Rect::from_center_size(
-            pos2(rect.left() + px(18.0), rect.center().y),
-            vec2(px(14.5), px(14.5)),
-        );
+        let icon_rect =
+            egui::Rect::from_center_size(pos2(rect.left() + px(18.0), rect.center().y), vec2(px(14.5), px(14.5)));
         paint_icon(ui.painter(), icon_rect, icon, fg);
 
         ui.painter().text(
@@ -336,10 +320,8 @@ fn nav_item(
 
         if let Some(n) = count {
             let badge_text = n.to_string();
-            let badge_rect = egui::Rect::from_center_size(
-                pos2(rect.right() - px(20.0), rect.center().y),
-                vec2(px(26.0), px(20.0)),
-            );
+            let badge_rect =
+                egui::Rect::from_center_size(pos2(rect.right() - px(20.0), rect.center().y), vec2(px(26.0), px(20.0)));
             ui.painter().rect_filled(
                 badge_rect,
                 CornerRadius::same(6),
@@ -353,10 +335,8 @@ fn nav_item(
                 if active { p.sky } else { p.text_secondary },
             );
         } else {
-            let chev_rect = egui::Rect::from_center_size(
-                pos2(rect.right() - px(14.0), rect.center().y),
-                vec2(px(13.0), px(13.0)),
-            );
+            let chev_rect =
+                egui::Rect::from_center_size(pos2(rect.right() - px(14.0), rect.center().y), vec2(px(13.0), px(13.0)));
             paint_icon(ui.painter(), chev_rect, Icon::ChevronRight, p.text_muted);
         }
     }

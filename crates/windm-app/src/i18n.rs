@@ -75,11 +75,7 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
         fd.index = mono.ttc_index;
         fd.tweak.y_offset_factor = mono_y_offset_factor;
         fonts.font_data.insert(key.clone(), Arc::new(fd));
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, key);
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, key);
     }
 
     // Dedicated Lucide icon font family (static zero-copy slice, persists across locale switches)
@@ -101,15 +97,8 @@ pub fn apply_language_and_fonts(ctx: &egui::Context, language: Language) {
 fn extract_os_error_code(raw: &str) -> Option<&str> {
     let idx = raw.find("os error ")?;
     let rest = &raw[idx + "os error ".len()..];
-    let len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    if len > 0 {
-        Some(&rest[..len])
-    } else {
-        None
-    }
+    let len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if len > 0 { Some(&rest[..len]) } else { None }
 }
 
 /// Extract the first `(host:port)` or `(target)` context token (excluding `(os error ...)`).
@@ -165,10 +154,7 @@ pub fn localize_error_message(raw: &str) -> String {
         || trimmed.contains("逾時")
     {
         Some(("err_timeout", Some("ETIMEDOUT")))
-    } else if os_code == Some("10061")
-        || lower.contains("connection refused")
-        || lower.contains("econnrefused")
-    {
+    } else if os_code == Some("10061") || lower.contains("connection refused") || lower.contains("econnrefused") {
         Some(("err_conn_refused", Some("ECONNREFUSED")))
     } else if os_code == Some("10054")
         || os_code == Some("10053")
@@ -184,7 +170,11 @@ pub fn localize_error_message(raw: &str) -> String {
         || lower.contains("dns")
     {
         Some(("err_dns_failed", None))
-    } else if lower.contains("tls") || lower.contains("certificate") || lower.contains("handshake") || trimmed.contains("协商") {
+    } else if lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+        || trimmed.contains("协商")
+    {
         Some(("err_tls_failed", None))
     } else if lower.contains("login failed")
         || lower.contains("authentication")
@@ -223,10 +213,7 @@ pub fn localize_error_message(raw: &str) -> String {
             return format!("HTTP {} ({code})", rust_i18n::t!("err_http_status"));
         }
         Some(("err_http_status", None))
-    } else if os_code.is_some()
-        || lower.contains("connection failed")
-        || trimmed.contains("连接失败")
-    {
+    } else if os_code.is_some() || lower.contains("connection failed") || trimmed.contains("连接失败") {
         Some(("err_network_io", None))
     } else {
         None

@@ -83,7 +83,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         format!("{sub} ({count} {})", t!("delete_count_unit")),
                         t!("delete_chk_clear").into_owned(),
                         false,
-                        format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
+                        format!(
+                            "{} ({count} {})",
+                            t!("delete_clear_confirm_btn"),
+                            t!("delete_count_unit")
+                        ),
                     )
                 }
                 DeleteConfirmState::ClearDownloading { count, filter } => {
@@ -97,11 +101,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     let (title, sub, note) = match &filter_label {
                         Some(scope) => (
                             t!("delete_title_clear_downloading_scoped", scope = scope.as_ref()).into_owned(),
-                            t!(
-                                "delete_clear_downloading_scoped_subtitle",
-                                scope = scope.as_ref()
-                            )
-                            .into_owned(),
+                            t!("delete_clear_downloading_scoped_subtitle", scope = scope.as_ref()).into_owned(),
                             t!("delete_clear_downloading_scoped_note", scope = scope.as_ref()).into_owned(),
                         ),
                         None => (
@@ -115,7 +115,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         format!("{sub} ({count} {})", t!("delete_count_unit")),
                         note,
                         false,
-                        format!("{} ({count} {})", t!("delete_clear_confirm_btn"), t!("delete_count_unit")),
+                        format!(
+                            "{} ({count} {})",
+                            t!("delete_clear_confirm_btn"),
+                            t!("delete_count_unit")
+                        ),
                     )
                 }
                 DeleteConfirmState::Closed => return,
@@ -225,10 +229,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 if let Some(t) = app.tasks.iter().find(|t| t.id == task_id) {
                     if t.proto.is_p2p() {
                         let cache_to_remove = t.torrent_cache_path.as_ref().and_then(|cp| {
-                            let shared = app
-                                .tasks
-                                .iter()
-                                .any(|other| other.id != task_id && other.torrent_cache_path.as_deref() == Some(cp.as_str()));
+                            let shared = app.tasks.iter().any(|other| {
+                                other.id != task_id && other.torrent_cache_path.as_deref() == Some(cp.as_str())
+                            });
                             if shared { None } else { Some(cp.clone()) }
                         });
                         let file_names: Vec<String> = t.files.iter().map(|f| f.name.clone()).collect();
@@ -268,11 +271,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     .filter(|t| t.status == TaskStatus::Completed && filter.matches(t.proto))
                     .map(|t| t.id.clone())
                     .collect();
-                for t in app
-                    .tasks
-                    .iter()
-                    .filter(|t| removed_ids.contains(&t.id))
-                {
+                for t in app.tasks.iter().filter(|t| removed_ids.contains(&t.id)) {
                     if t.proto.is_p2p() {
                         let cache_to_remove = t.torrent_cache_path.as_ref().and_then(|cp| {
                             let still_used = app.tasks.iter().any(|other| {
@@ -313,12 +312,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 app.toasts.push(msg);
             }
             DeleteConfirmState::ClearDownloading { count, filter } => {
-                let to_remove: Vec<windm_core::Task> = app
-                    .tasks
-                    .iter()
-                    .filter(|t| filter.matches(t.status))
-                    .cloned()
-                    .collect();
+                let to_remove: Vec<windm_core::Task> =
+                    app.tasks.iter().filter(|t| filter.matches(t.status)).cloned().collect();
                 for task in &to_remove {
                     app.runtime.cancel_and_cleanup(task, &app.settings.download_dir);
                 }

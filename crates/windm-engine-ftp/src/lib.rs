@@ -10,9 +10,7 @@ use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use url::Url;
-use windm_core::{
-    BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps,
-};
+use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps};
 use windm_storage::CoalescedFileWriter;
 
 #[derive(Debug, Error)]
@@ -73,13 +71,11 @@ pub struct FtpDownloadOutcome {
 fn ftp_tls_config() -> Arc<rustls::ClientConfig> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("valid TLS versions")
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("valid TLS versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
     Arc::new(cfg)
 }
 
@@ -384,7 +380,12 @@ struct FtpSharedState {
     last_error: Option<FtpEngineError>,
 }
 
-fn build_initial_segments(total_bytes: u64, threads: u8, existing: &[SegmentState], part_exists: bool) -> Vec<SegmentState> {
+fn build_initial_segments(
+    total_bytes: u64,
+    threads: u8,
+    existing: &[SegmentState],
+    part_exists: bool,
+) -> Vec<SegmentState> {
     if part_exists
         && !existing.is_empty()
         && existing.last().is_some_and(|s| s.end == total_bytes - 1)
@@ -400,11 +401,7 @@ fn build_initial_segments(total_bytes: u64, threads: u8, existing: &[SegmentStat
     let mut out = Vec::with_capacity(n as usize);
     let mut start = 0u64;
     for i in 0..n {
-        let end = if i == n - 1 {
-            total_bytes - 1
-        } else {
-            start + chunk - 1
-        };
+        let end = if i == n - 1 { total_bytes - 1 } else { start + chunk - 1 };
         out.push(SegmentState {
             id: i as usize,
             start,
@@ -473,7 +470,9 @@ fn buckets_from_segments(segments: &[SegmentState], total_bytes: u64) -> Vec<Buc
     let slot_bytes = (total_bytes as f64 / slots as f64).max(1.0);
     for (i, slot) in out.iter_mut().enumerate() {
         let s_start = (i as f64 * slot_bytes) as u64;
-        let s_end = (((i + 1) as f64 * slot_bytes) as u64).min(total_bytes).saturating_sub(1);
+        let s_end = (((i + 1) as f64 * slot_bytes) as u64)
+            .min(total_bytes)
+            .saturating_sub(1);
         let mut covered = 0u64;
         let mut writing = false;
         for seg in segments {
@@ -803,7 +802,11 @@ where
     let (all_done, final_segs, last_err) = {
         let guard = state.lock().expect("ftp state lock");
         let done = guard.segments.iter().all(|s| s.done || s.remaining() == 0);
-        (done, guard.segments.clone(), guard.last_error.as_ref().map(|e| e.to_string()))
+        (
+            done,
+            guard.segments.clone(),
+            guard.last_error.as_ref().map(|e| e.to_string()),
+        )
     };
 
     if !all_done {

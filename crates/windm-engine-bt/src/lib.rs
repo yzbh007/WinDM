@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session,
-    SessionOptions, torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session, SessionOptions,
+    torrent_from_bytes,
 };
 use thiserror::Error;
 use windm_core::{BucketState, ConnectionInfo, FileEntry, format_size_bytes};
@@ -55,8 +55,8 @@ pub struct MagnetUriSummary {
 
 /// Synchronously parse `.torrent` bencode bytes for instant modal preview and validation.
 pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError> {
-    let meta = torrent_from_bytes(bytes)
-        .map_err(|e| BtEngineError::AddTorrent(format!("Invalid .torrent file: {e}")))?;
+    let meta =
+        torrent_from_bytes(bytes).map_err(|e| BtEngineError::AddTorrent(format!("Invalid .torrent file: {e}")))?;
     let info_hash = meta.info_hash.as_string();
     let mut trackers: HashSet<String> = HashSet::new();
     for tr in meta.iter_announce() {
@@ -121,19 +121,16 @@ pub fn parse_magnet_uri_summary(uri: &str) -> Result<MagnetUriSummary, BtEngineE
         .map(|id| id.as_string())
         .or_else(|| magnet.as_id32().map(|id| id.as_string()))
         .unwrap_or_default();
-    let exact_length = uri
-        .split_once('?')
-        .map(|(_, q)| q)
-        .and_then(|q| {
-            q.split('&').find_map(|pair| {
-                let (k, v) = pair.split_once('=')?;
-                if k.eq_ignore_ascii_case("xl") {
-                    v.parse::<u64>().ok()
-                } else {
-                    None
-                }
-            })
-        });
+    let exact_length = uri.split_once('?').map(|(_, q)| q).and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            if k.eq_ignore_ascii_case("xl") {
+                v.parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+    });
     Ok(MagnetUriSummary {
         info_hash,
         name: magnet.name,
@@ -201,10 +198,7 @@ impl BtManager {
     }
 
     pub fn has_task(&self, task_id: &str) -> bool {
-        self.handles
-            .read()
-            .map(|m| m.contains_key(task_id))
-            .unwrap_or(false)
+        self.handles.read().map(|m| m.contains_key(task_id)).unwrap_or(false)
     }
 
     pub fn tracked_task_ids(&self) -> Vec<String> {
@@ -215,17 +209,11 @@ impl BtManager {
     }
 
     pub fn output_dir(&self, task_id: &str) -> Option<PathBuf> {
-        self.output_dirs
-            .read()
-            .ok()
-            .and_then(|m| m.get(task_id).cloned())
+        self.output_dirs.read().ok().and_then(|m| m.get(task_id).cloned())
     }
 
     pub fn cached_torrent_bytes(&self, task_id: &str) -> Option<Vec<u8>> {
-        self.torrent_bytes
-            .read()
-            .ok()
-            .and_then(|m| m.get(task_id).cloned())
+        self.torrent_bytes.read().ok().and_then(|m| m.get(task_id).cloned())
     }
 
     fn is_handle_owned_by_other(&self, task_id: &str, torrent_id: usize) -> bool {
@@ -243,9 +231,8 @@ impl BtManager {
         self.handles
             .read()
             .map(|m| {
-                m.iter().any(|(tid, h)| {
-                    tid != task_id && h.info_hash().as_string().eq_ignore_ascii_case(target)
-                })
+                m.iter()
+                    .any(|(tid, h)| tid != task_id && h.info_hash().as_string().eq_ignore_ascii_case(target))
             })
             .unwrap_or(false)
     }
@@ -443,8 +430,7 @@ impl BtManager {
         let add_torrent = if let Some(bytes) = torrent_bytes.clone() {
             AddTorrent::TorrentFileBytes(bytes.into())
         } else if Path::new(source_fallback).is_file() {
-            AddTorrent::from_local_filename(source_fallback)
-                .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
+            AddTorrent::from_local_filename(source_fallback).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
         } else {
             AddTorrent::from_url(source_fallback)
         };
@@ -465,7 +451,9 @@ impl BtManager {
         let handle = match resp {
             AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
             AddTorrentResponse::ListOnly(_) => {
-                return Err(BtEngineError::AddTorrent("unexpected ListOnly response on remount".into()));
+                return Err(BtEngineError::AddTorrent(
+                    "unexpected ListOnly response on remount".into(),
+                ));
             }
         };
 
@@ -621,9 +609,7 @@ impl BtManager {
                             .conn_kind
                             .map(|k| format!("{k:?}").to_ascii_uppercase())
                             .unwrap_or_else(|| "TCP".to_string());
-                        let client = ps
-                            .client_name
-                            .unwrap_or_else(|| "BitTorrent Peer".to_string());
+                        let client = ps.client_name.unwrap_or_else(|| "BitTorrent Peer".to_string());
                         let xfer = if stats.finished {
                             format!("↑ {}", format_size_bytes(ps.counters.uploaded_bytes))
                         } else {
@@ -648,7 +634,7 @@ impl BtManager {
                         )
                     })
                     .collect();
-                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.sort_by_key(|a| std::cmp::Reverse(a.0));
                 rows.into_iter().take(32).map(|(_, c)| c).collect()
             })
             .unwrap_or_default();
@@ -681,21 +667,14 @@ impl BtManager {
     }
 }
 
-fn resolve_bt_output_dir<B: AsRef<[u8]>>(
-    base_dir: &Path,
-    info: &librqbit::ValidatedTorrentMetaV1Info<B>,
-) -> PathBuf {
+fn resolve_bt_output_dir<B: AsRef<[u8]>>(base_dir: &Path, info: &librqbit::ValidatedTorrentMetaV1Info<B>) -> PathBuf {
     let mut file_count = 0usize;
     let mut common_top: Option<String> = None;
     let mut all_share_top = true;
 
     for fd in info.iter_file_details() {
         file_count += 1;
-        let parts: Vec<String> = fd
-            .filename
-            .iter_components()
-            .map(|c| c.into_owned())
-            .collect();
+        let parts: Vec<String> = fd.filename.iter_components().map(|c| c.into_owned()).collect();
         if parts.len() < 2 {
             all_share_top = false;
             continue;

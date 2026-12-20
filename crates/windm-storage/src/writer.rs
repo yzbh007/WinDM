@@ -37,6 +37,7 @@ impl CoalescedFileWriter {
 
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&part_path)?;
@@ -115,7 +116,9 @@ impl CoalescedFileWriter {
 
             for (off, data) in chunks {
                 match run_offset {
-                    Some(start) if start + (run_buf.len() as u64) == off && run_buf.len() + data.len() <= MAX_COALESCED_RUN => {
+                    Some(start)
+                        if start + (run_buf.len() as u64) == off && run_buf.len() + data.len() <= MAX_COALESCED_RUN =>
+                    {
                         run_buf.extend_from_slice(&data);
                     }
                     Some(start) => {
@@ -287,7 +290,10 @@ fn hide_dir_if_windows(dir: &Path) {
     unsafe {
         let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
         if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN.0) == 0 {
-            let _ = SetFileAttributesW(PCWSTR(wide.as_ptr()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_HIDDEN.0));
+            let _ = SetFileAttributesW(
+                PCWSTR(wide.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_HIDDEN.0),
+            );
         }
     }
 }
@@ -487,11 +493,7 @@ pub fn move_bt_staging_to_final(
     })
 }
 
-fn move_single_file_with_policy(
-    src: &Path,
-    dst: &Path,
-    policy: FileConflictPolicy,
-) -> io::Result<Option<PathBuf>> {
+fn move_single_file_with_policy(src: &Path, dst: &Path, policy: FileConflictPolicy) -> io::Result<Option<PathBuf>> {
     if let Some(parent) = dst.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -520,11 +522,7 @@ fn move_single_file_with_policy(
     }
 }
 
-fn move_dir_contents_with_policy(
-    src_dir: &Path,
-    dst_dir: &Path,
-    policy: FileConflictPolicy,
-) -> io::Result<()> {
+fn move_dir_contents_with_policy(src_dir: &Path, dst_dir: &Path, policy: FileConflictPolicy) -> io::Result<()> {
     std::fs::create_dir_all(dst_dir)?;
     for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
@@ -668,10 +666,7 @@ mod tests {
         let content = std::fs::read(&final_p).unwrap();
         assert_eq!(content, b"HelloWorld");
         let hash = compute_sha256_file(final_p.clone()).await.unwrap();
-        assert_eq!(
-            hash,
-            "872e4e50ce9990d8b041330c47c9ddd11bec6b503ae9386a99da8584e9bb12c4"
-        );
+        assert_eq!(hash, "872e4e50ce9990d8b041330c47c9ddd11bec6b503ae9386a99da8584e9bb12c4");
         let _ = std::fs::remove_file(&final_p);
     }
 
@@ -693,14 +688,7 @@ mod tests {
         std::fs::write(staged_album.join("01.mp3"), b"new_data").unwrap();
         std::fs::write(staged_album.join("02.mp3"), b"track2").unwrap();
 
-        let out1 = move_bt_staging_to_final(
-            &staging1,
-            &staging1,
-            &base,
-            None,
-            FileConflictPolicy::Overwrite,
-        )
-        .unwrap();
+        let out1 = move_bt_staging_to_final(&staging1, &staging1, &base, None, FileConflictPolicy::Overwrite).unwrap();
         assert!(out1.can_remount);
         assert_eq!(out1.remount_dir, base);
         assert_eq!(std::fs::read(existing_dir.join("01.mp3")).unwrap(), b"new_data");
@@ -726,10 +714,7 @@ mod tests {
         )
         .unwrap();
         assert!(!out2.can_remount);
-        assert_eq!(
-            std::fs::read(base.join("Bundle").join("wanted.mkv")).unwrap(),
-            b"video"
-        );
+        assert_eq!(std::fs::read(base.join("Bundle").join("wanted.mkv")).unwrap(), b"video");
         assert!(!base.join("Bundle").join("unwanted.nfo").exists());
         assert!(!staging2.exists());
         assert!(!tmp_root.exists());

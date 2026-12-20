@@ -15,7 +15,10 @@ pub fn show(app: &WinDmApp, ctx: &egui::Context) {
 
     Area::new(Id::unique("toast_overlay"))
         .order(Order::Tooltip)
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-px(16.0), -(layout::statusbar_height() + px(10.0))))
+        .anchor(
+            Align2::RIGHT_BOTTOM,
+            vec2(-px(16.0), -(layout::statusbar_height() + px(10.0))),
+        )
         .interactable(false)
         .show(ctx, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {

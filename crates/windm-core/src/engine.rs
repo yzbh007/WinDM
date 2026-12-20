@@ -76,8 +76,7 @@ impl Task {
         } else {
             raw_url
                 .split(['/', '\\'])
-                .filter(|s| !s.is_empty())
-                .next_back()
+                .rfind(|s| !s.is_empty())
                 .map(|s| s.split(['?', '#']).next().unwrap_or(s).to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("download_{id}.bin"))
@@ -197,9 +196,9 @@ impl MockEngine {
                 segments: Vec::new(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -258,9 +257,9 @@ impl MockEngine {
                 hash_algo: "SHA-256 (BT v2)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.18,
                 error_msg: String::new(),
@@ -340,9 +339,9 @@ impl MockEngine {
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -384,9 +383,9 @@ impl MockEngine {
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -421,9 +420,9 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -458,9 +457,9 @@ impl MockEngine {
                 hash_algo: "SHA-1 (SIMD)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.05,
                 error_msg: String::new(),
@@ -503,9 +502,9 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: "连接超时 (530 / ETIMEDOUT)".into(),
@@ -590,9 +589,9 @@ impl MockEngine {
                 hash_algo: "SHA-256 (校验通过)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -627,9 +626,9 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -664,9 +663,9 @@ impl MockEngine {
                 hash_algo: "SHA-256".into(),
                 file_missing: true,
                 missing_files: Vec::new(),
-            bt_selected_files: None,
-            torrent_cache_path: None,
-            bt_info_hash: None,
+                bt_selected_files: None,
+                torrent_cache_path: None,
+                bt_info_hash: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -700,8 +699,7 @@ impl MockEngine {
             extract_magnet_dn(raw).unwrap_or_else(|| format!("Magnet_Resource_{}", 1000 + (self.rng.next_u64() % 9000)))
         } else {
             raw.split('/')
-                .filter(|s| !s.is_empty())
-                .next_back()
+                .rfind(|s| !s.is_empty())
                 .map(|s| s.split('?').next().unwrap_or(s).to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Download_Asset.bin".to_string())
@@ -823,9 +821,7 @@ impl MockEngine {
                 if task.downloaded_mb >= task.total_mb {
                     task.downloaded_mb = task.total_mb;
                     task.down_speed = 0.0;
-                    for b in &mut task.buckets {
-                        *b = BucketState::Done;
-                    }
+                    task.buckets.fill(BucketState::Done);
                     for f in &mut task.files {
                         if f.checked {
                             f.progress = 100.0;

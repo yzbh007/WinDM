@@ -162,8 +162,7 @@ impl StorageDb {
         tx.execute("DELETE FROM tasks", [])?;
         let now = unix_now();
         {
-            let mut stmt =
-                tx.prepare("INSERT INTO tasks (id, position, json, updated_at) VALUES (?1, ?2, ?3, ?4)")?;
+            let mut stmt = tx.prepare("INSERT INTO tasks (id, position, json, updated_at) VALUES (?1, ?2, ?3, ?4)")?;
             for (pos, task) in tasks.iter().enumerate() {
                 // Avoid storing transient high-frequency connection rows in SQLite
                 let mut persisted = task.clone();

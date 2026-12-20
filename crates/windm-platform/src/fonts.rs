@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use windm_core::Language;
 
@@ -75,13 +75,12 @@ fn push_unique_dir(dirs: &mut Vec<PathBuf>, candidate: PathBuf) {
 }
 
 trait PathAsciiEq {
-    fn eq_ignore_ascii_case(&self, other: &PathBuf) -> bool;
+    fn eq_ignore_ascii_case(&self, other: &Path) -> bool;
 }
 
 impl PathAsciiEq for PathBuf {
-    fn eq_ignore_ascii_case(&self, other: &PathBuf) -> bool {
-        self.to_string_lossy()
-            .eq_ignore_ascii_case(&other.to_string_lossy())
+    fn eq_ignore_ascii_case(&self, other: &Path) -> bool {
+        self.to_string_lossy().eq_ignore_ascii_case(&other.to_string_lossy())
     }
 }
 
@@ -297,7 +296,10 @@ mod tests {
     #[test]
     fn discovers_system_fonts_dynamically() {
         let dirs = discover_font_dirs();
-        assert!(!dirs.is_empty(), "should discover at least one font directory from OS/env");
+        assert!(
+            !dirs.is_empty(),
+            "should discover at least one font directory from OS/env"
+        );
 
         let loaded = load_system_fonts_for_language(Language::ZhCn);
         assert!(

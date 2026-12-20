@@ -2,8 +2,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit,
-    Window, vec2,
+    Align, Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke, TextEdit, Window,
+    vec2,
 };
 use rust_i18n::t;
 use windm_core::{
@@ -111,8 +111,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     }
     if single_has_multi_files || torrent_has_multi_files {
         modal_h += px(152.0);
-    } else if (app.new_task_modal.tab == NewTaskModalTab::Torrent
-        && app.new_task_modal.torrent_preview.is_some())
+    } else if (app.new_task_modal.tab == NewTaskModalTab::Torrent && app.new_task_modal.torrent_preview.is_some())
         || (app.new_task_modal.tab == NewTaskModalTab::Single
             && matches!(
                 &app.new_task_modal.single_probe.state,
@@ -168,65 +167,61 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 vec2(inner_w, px(28.0)),
                 egui::Layout::left_to_right(Align::Center),
                 |ui| {
-                let (cloud_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(18.0)), Sense::hover());
-                paint_icon(ui.painter(), cloud_r, Icon::DownloadCloud, p.sky);
-                ui.label(
-                    RichText::new(t!("modal_new_title").as_ref())
-                        .strong()
-                        .size(font_size::subheading())
-                        .color(p.text_primary),
-                );
-                ui.add_space(px(10.0));
+                    let (cloud_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(18.0)), Sense::hover());
+                    paint_icon(ui.painter(), cloud_r, Icon::DownloadCloud, p.sky);
+                    ui.label(
+                        RichText::new(t!("modal_new_title").as_ref())
+                            .strong()
+                            .size(font_size::subheading())
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(px(10.0));
 
-                Frame::NONE
-                    .fill(p.bg_elevated)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(px_i8(3)))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (tab, key) in [
-                                (NewTaskModalTab::Single, "modal_tab_single"),
-                                (NewTaskModalTab::Torrent, "modal_tab_torrent"),
-                                (NewTaskModalTab::Batch, "modal_tab_batch"),
-                            ] {
-                                let active = app.new_task_modal.tab == tab;
-                                let btn = egui::Button::new(
-                                    RichText::new(t!(key).as_ref())
-                                        .size(font_size::button())
-                                        .strong()
-                                        .color(if active { p.sky } else { p.text_muted }),
-                                )
-                                .fill(if active { p.bg_panel } else { Color32::TRANSPARENT })
-                                .stroke(if active {
-                                    Stroke::new(1.2, p.sky)
-                                } else {
-                                    Stroke::NONE
-                                })
-                                .corner_radius(CornerRadius::same(6));
-                                if ui.add(btn).clicked() {
-                                    app.new_task_modal.tab = tab;
+                    Frame::NONE
+                        .fill(p.bg_elevated)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(px_i8(3)))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (tab, key) in [
+                                    (NewTaskModalTab::Single, "modal_tab_single"),
+                                    (NewTaskModalTab::Torrent, "modal_tab_torrent"),
+                                    (NewTaskModalTab::Batch, "modal_tab_batch"),
+                                ] {
+                                    let active = app.new_task_modal.tab == tab;
+                                    let btn = egui::Button::new(
+                                        RichText::new(t!(key).as_ref())
+                                            .size(font_size::button())
+                                            .strong()
+                                            .color(if active { p.sky } else { p.text_muted }),
+                                    )
+                                    .fill(if active { p.bg_panel } else { Color32::TRANSPARENT })
+                                    .stroke(if active { Stroke::new(1.2, p.sky) } else { Stroke::NONE })
+                                    .corner_radius(CornerRadius::same(6));
+                                    if ui.add(btn).clicked() {
+                                        app.new_task_modal.tab = tab;
+                                    }
                                 }
-                            }
+                            });
                         });
-                    });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        Icon::X,
-                        vec2(px(26.0), px(26.0)),
-                        p.text_muted,
-                        p.text_primary,
-                        Color32::TRANSPARENT,
-                        p.bg_elevated,
-                        &t!("modal_cancel"),
-                    )
-                    .clicked()
-                    {
-                        close_requested = true;
-                    }
-                });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            Icon::X,
+                            vec2(px(26.0), px(26.0)),
+                            p.text_muted,
+                            p.text_primary,
+                            Color32::TRANSPARENT,
+                            p.bg_elevated,
+                            &t!("modal_cancel"),
+                        )
+                        .clicked()
+                        {
+                            close_requested = true;
+                        }
+                    });
                 },
             );
 
@@ -369,10 +364,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                 let right_w = px(98.0);
                                 let left_w = (row_w - right_w - px(26.0)).max(px(160.0));
                                 ui.horizontal_top(|ui| {
-                                    let (ic_r, _) = ui.allocate_exact_size(
-                                        vec2(px(16.0), px(18.0)),
-                                        Sense::hover(),
-                                    );
+                                    let (ic_r, _) = ui.allocate_exact_size(vec2(px(16.0), px(18.0)), Sense::hover());
                                     paint_icon(
                                         ui.painter(),
                                         egui::Rect::from_center_size(ic_r.center(), vec2(px(16.0), px(16.0))),
@@ -445,9 +437,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                     ui.set_width(ui.available_width());
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(err.as_str())
-                                                .size(font_size::small())
-                                                .color(p.rose),
+                                            RichText::new(err.as_str()).size(font_size::small()).color(p.rose),
                                         )
                                         .wrap(),
                                     );
@@ -458,17 +448,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     } else {
                         // Dashed Drop Zone for picking or dragging a .torrent file
                         let drop_h = px(130.0);
-                        let (drop_rect, resp) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), drop_h),
-                            Sense::click(),
-                        );
+                        let (drop_rect, resp) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), drop_h), Sense::click());
                         let hovered = resp.hovered();
                         let stroke_color = if hovered { p.sky } else { p.border };
-                        let fill_color = if hovered {
-                            p.alpha(p.sky, 16)
-                        } else {
-                            p.bg_card
-                        };
+                        let fill_color = if hovered { p.alpha(p.sky, 16) } else { p.bg_card };
                         ui.painter().rect(
                             drop_rect,
                             CornerRadius::same(10),
@@ -500,9 +484,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             egui::FontId::proportional(font_size::small()),
                             p.text_muted,
                         );
-                        if resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                             && let Some(new_path) = pick_torrent_file(Some(&app.settings.download_dir))
                         {
                             app.new_task_modal.load_local_torrent_file(new_path);
@@ -619,8 +601,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                             } else if app.new_task_modal.num_from_text.is_empty() {
                                                 app.new_task_modal.batch.num_from = 0;
                                             }
-                                        } else if from_resp.lost_focus()
-                                            && app.new_task_modal.num_from_text.is_empty()
+                                        } else if from_resp.lost_focus() && app.new_task_modal.num_from_text.is_empty()
                                         {
                                             app.new_task_modal.num_from_text = "0".to_string();
                                         }
@@ -648,9 +629,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                             } else if app.new_task_modal.num_to_text.is_empty() {
                                                 app.new_task_modal.batch.num_to = 0;
                                             }
-                                        } else if to_resp.lost_focus()
-                                            && app.new_task_modal.num_to_text.is_empty()
-                                        {
+                                        } else if to_resp.lost_focus() && app.new_task_modal.num_to_text.is_empty() {
                                             app.new_task_modal.num_to_text = "0".to_string();
                                         }
 
@@ -708,10 +687,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         )
                                         .changed()
                                         {
-                                            app.new_task_modal
-                                                .batch
-                                                .alpha_from
-                                                .retain(|c| c.is_ascii_alphabetic());
+                                            app.new_task_modal.batch.alpha_from.retain(|c| c.is_ascii_alphabetic());
                                         }
                                         ui.add_space(10.0);
                                         ui.label(t!("modal_batch_to").as_ref());
@@ -727,10 +703,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         )
                                         .changed()
                                         {
-                                            app.new_task_modal
-                                                .batch
-                                                .alpha_to
-                                                .retain(|c| c.is_ascii_alphabetic());
+                                            app.new_task_modal.batch.alpha_to.retain(|c| c.is_ascii_alphabetic());
                                         }
                                         ui.add_space(10.0);
                                         ui.checkbox(
@@ -781,49 +754,49 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
             // Shared GroupBox: Authorization (hidden for BT/Magnet tabs)
             if show_auth_section {
-            Frame::NONE
-                .fill(p.bg_card)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(px_i8(10), px_i8(6)))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if app.new_task_modal.use_auth {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(t!("modal_auth_user").as_ref())
-                                    .size(font_size::small())
-                                    .color(p.text_muted),
-                            );
-                            centered_singleline_edit(
-                                ui,
-                                &p,
-                                &mut app.new_task_modal.auth_user,
-                                px(180.0),
-                                px(26.0),
-                                Align2::LEFT_CENTER,
-                                Some(t!("modal_auth_user_hint").as_ref()),
-                                None,
-                            );
-                            ui.add_space(px(10.0));
-                            ui.label(
-                                RichText::new(t!("modal_auth_pass").as_ref())
-                                    .size(font_size::small())
-                                    .color(p.text_muted),
-                            );
-                            centered_singleline_edit_password(
-                                ui,
-                                &p,
-                                &mut app.new_task_modal.auth_pass,
-                                px(180.0),
-                                px(26.0),
-                                "••••••••",
-                            );
-                        });
-                    }
-                });
+                Frame::NONE
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(px_i8(10), px_i8(6)))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.checkbox(&mut app.new_task_modal.use_auth, t!("modal_auth_enable").as_ref())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if app.new_task_modal.use_auth {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(t!("modal_auth_user").as_ref())
+                                        .size(font_size::small())
+                                        .color(p.text_muted),
+                                );
+                                centered_singleline_edit(
+                                    ui,
+                                    &p,
+                                    &mut app.new_task_modal.auth_user,
+                                    px(180.0),
+                                    px(26.0),
+                                    Align2::LEFT_CENTER,
+                                    Some(t!("modal_auth_user_hint").as_ref()),
+                                    None,
+                                );
+                                ui.add_space(px(10.0));
+                                ui.label(
+                                    RichText::new(t!("modal_auth_pass").as_ref())
+                                        .size(font_size::small())
+                                        .color(p.text_muted),
+                                );
+                                centered_singleline_edit_password(
+                                    ui,
+                                    &p,
+                                    &mut app.new_task_modal.auth_pass,
+                                    px(180.0),
+                                    px(26.0),
+                                    "••••••••",
+                                );
+                            });
+                        }
+                    });
             }
 
             // Shared Save Directory + Browse + Live Disk Free Space
@@ -865,7 +838,10 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     app.new_task_modal.refresh_disk_info();
                 }
                 if ui
-                    .add_sized(vec2(px(86.0), px(28.0)), egui::Button::new(t!("modal_browse_dir").as_ref()))
+                    .add_sized(
+                        vec2(px(86.0), px(28.0)),
+                        egui::Button::new(t!("modal_browse_dir").as_ref()),
+                    )
                     .clicked()
                     && let Some(picked) = pick_folder(Some(&app.new_task_modal.save_dir))
                 {
@@ -895,12 +871,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             paint_icon(ui.painter(), ico_r, Icon::AlertTriangle, p.rose);
                             ui.add_space(px(4.0));
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(err_msg)
-                                        .size(font_size::small())
-                                        .color(p.rose),
-                                )
-                                .wrap(),
+                                egui::Label::new(RichText::new(err_msg).size(font_size::small()).color(p.rose)).wrap(),
                             );
                         });
                     });
@@ -1061,11 +1032,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     task.bt_info_hash = extract_task_info_hash(&task);
                 }
                 if let Some(ref hash) = task.bt_info_hash {
-                    match check_duplicate_bt_task(
-                        &app.tasks,
-                        hash,
-                        app.settings.file_conflict_policy,
-                    ) {
+                    match check_duplicate_bt_task(&app.tasks, hash, app.settings.file_conflict_policy) {
                         BtDuplicateCheck::BlockedActive => {
                             app.new_task_modal.submit_error =
                                 Some(format!("{}: {}", t!("toast_duplicate_bt_task"), task.name));
@@ -1081,13 +1048,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         }
                     }
                 }
-                if !crate::runtime::resolve_task_file_conflict(
-                    &mut task,
-                    &app.tasks,
-                    app.settings.file_conflict_policy,
-                ) {
-                    app.new_task_modal.submit_error =
-                        Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                if !crate::runtime::resolve_task_file_conflict(&mut task, &app.tasks, app.settings.file_conflict_policy)
+                {
+                    app.new_task_modal.submit_error = Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
                     return;
                 } else {
                     if !start_immediately {
@@ -1102,11 +1065,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     return;
                 };
                 if !tp.info_hash.is_empty() {
-                    match check_duplicate_bt_task(
-                        &app.tasks,
-                        &tp.info_hash,
-                        app.settings.file_conflict_policy,
-                    ) {
+                    match check_duplicate_bt_task(&app.tasks, &tp.info_hash, app.settings.file_conflict_policy) {
                         BtDuplicateCheck::BlockedActive => {
                             app.new_task_modal.submit_error =
                                 Some(format!("{}: {}", t!("toast_duplicate_bt_task"), tp.name));
@@ -1169,25 +1128,13 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     if task.proto.is_p2p() {
                         task.bt_info_hash = extract_task_info_hash(&task);
                         if let Some(ref hash) = task.bt_info_hash {
-                            match check_duplicate_bt_task(
-                                &app.tasks,
-                                hash,
-                                app.settings.file_conflict_policy,
-                            ) {
+                            match check_duplicate_bt_task(&app.tasks, hash, app.settings.file_conflict_policy) {
                                 BtDuplicateCheck::BlockedActive => {
-                                    last_skip_err = Some(format!(
-                                        "{}: {}",
-                                        t!("toast_duplicate_bt_task"),
-                                        task.name
-                                    ));
+                                    last_skip_err = Some(format!("{}: {}", t!("toast_duplicate_bt_task"), task.name));
                                     continue;
                                 }
                                 BtDuplicateCheck::SkippedExisting => {
-                                    last_skip_err = Some(format!(
-                                        "{}: {}",
-                                        t!("toast_skipped_existing"),
-                                        task.name
-                                    ));
+                                    last_skip_err = Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
                                     continue;
                                 }
                                 BtDuplicateCheck::Allow { stale_task_ids } => {
@@ -1201,8 +1148,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         &app.tasks,
                         app.settings.file_conflict_policy,
                     ) {
-                        last_skip_err =
-                            Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                        last_skip_err = Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
                         continue;
                     }
                     if let UrlProbeState::Ready(UrlProbeResult::Direct {
@@ -1221,8 +1167,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     added_count += 1;
                 }
                 if added_count > 0 {
-                    app.toasts
-                        .push(format!("{} ({added_count})", t!("toast_batch_added")));
+                    app.toasts.push(format!("{} ({added_count})", t!("toast_batch_added")));
                 } else if let Some(err) = last_skip_err {
                     app.new_task_modal.submit_error = Some(err);
                     return;
@@ -1243,12 +1188,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     }
 }
 
-fn apply_torrent_preview_to_task(
-    task: &mut Task,
-    tp: &TorrentPreview,
-    save_dir: &str,
-    keep_magnet_proto: bool,
-) {
+fn apply_torrent_preview_to_task(task: &mut Task, tp: &TorrentPreview, save_dir: &str, keep_magnet_proto: bool) {
     if !keep_magnet_proto {
         task.proto = Protocol::Bt;
         task.negotiated_proto = "BitTorrent v1/v2 (librqbit · uTP + DHT)".to_string();
@@ -1275,18 +1215,8 @@ fn apply_torrent_preview_to_task(
         task.torrent_cache_path = Some(cached.to_string_lossy().into_owned());
     }
 
-    let selected_indices: Vec<usize> = tp
-        .files
-        .iter()
-        .filter(|f| f.selected)
-        .map(|f| f.index)
-        .collect();
-    let selected_bytes: u64 = tp
-        .files
-        .iter()
-        .filter(|f| f.selected)
-        .map(|f| f.len)
-        .sum();
+    let selected_indices: Vec<usize> = tp.files.iter().filter(|f| f.selected).map(|f| f.index).collect();
+    let selected_bytes: u64 = tp.files.iter().filter(|f| f.selected).map(|f| f.len).sum();
     if !tp.files.is_empty() && selected_indices.len() < tp.files.len() {
         task.bt_selected_files = Some(selected_indices);
     } else {
@@ -1312,12 +1242,7 @@ fn apply_torrent_preview_to_task(
     }
 }
 
-fn render_torrent_preview_card(
-    tp: &mut TorrentPreview,
-    ui: &mut egui::Ui,
-    p: &crate::theme::Palette,
-    scroll_id: &str,
-) {
+fn render_torrent_preview_card(tp: &mut TorrentPreview, ui: &mut egui::Ui, p: &crate::theme::Palette, scroll_id: &str) {
     let total_files = tp.files.len();
     let selected_files = tp.files.iter().filter(|f| f.selected).count();
     let selected_bytes: u64 = tp.files.iter().filter(|f| f.selected).map(|f| f.len).sum();
@@ -1448,11 +1373,7 @@ fn render_torrent_preview_card(
                                             egui::Label::new(
                                                 RichText::new(&file.path)
                                                     .size(font_size::small())
-                                                    .color(if file.selected {
-                                                        p.text_primary
-                                                    } else {
-                                                        p.text_muted
-                                                    }),
+                                                    .color(if file.selected { p.text_primary } else { p.text_muted }),
                                             )
                                             .truncate(),
                                         );
@@ -1486,55 +1407,44 @@ fn render_probe_info_card(
         .inner_margin(Margin::symmetric(px_i8(10), px_i8(8)))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if is_magnet {
-                if let Ok(summary) = parse_magnet_uri_summary(raw_url) {
-                    let short_hash = if summary.info_hash.len() > 12 {
-                        format!("{}…", &summary.info_hash[..12])
-                    } else {
-                        summary.info_hash.clone()
-                    };
-                    let title = summary
-                        .name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&short_hash);
-                    let size_str = summary
-                        .exact_length
-                        .filter(|&b| b > 0)
-                        .map(format_size_bytes)
-                        .unwrap_or_else(|| t!("modal_size_unknown").into_owned());
-                    let status_note = match probe_state {
-                        UrlProbeState::Probing | UrlProbeState::Idle => {
-                            Some((t!("modal_magnet_fetching_meta").into_owned(), p.sky))
-                        }
-                        UrlProbeState::Failed(_) => {
-                            Some((t!("modal_magnet_meta_later").into_owned(), p.text_muted))
-                        }
-                        _ => None,
-                    };
+            if is_magnet && let Ok(summary) = parse_magnet_uri_summary(raw_url) {
+                let short_hash = if summary.info_hash.len() > 12 {
+                    format!("{}…", &summary.info_hash[..12])
+                } else {
+                    summary.info_hash.clone()
+                };
+                let title = summary.name.as_deref().filter(|s| !s.is_empty()).unwrap_or(&short_hash);
+                let size_str = summary
+                    .exact_length
+                    .filter(|&b| b > 0)
+                    .map(format_size_bytes)
+                    .unwrap_or_else(|| t!("modal_size_unknown").into_owned());
+                let status_note = match probe_state {
+                    UrlProbeState::Probing | UrlProbeState::Idle => {
+                        Some((t!("modal_magnet_fetching_meta").into_owned(), p.sky))
+                    }
+                    UrlProbeState::Failed(_) => Some((t!("modal_magnet_meta_later").into_owned(), p.text_muted)),
+                    _ => None,
+                };
 
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(title)
-                                .strong()
-                                .size(font_size::small())
-                                .color(p.text_primary),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "· {} · {} Tracker · DHT",
-                                size_str, summary.tracker_count
-                            ))
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .strong()
+                            .size(font_size::small())
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(format!("· {} · {} Tracker · DHT", size_str, summary.tracker_count))
                             .monospace()
                             .size(font_size::small())
                             .color(p.text_muted),
-                        );
-                        if let Some((note, color)) = status_note {
-                            ui.label(RichText::new(note).size(font_size::badge()).color(color));
-                        }
-                    });
-                    return;
-                }
+                    );
+                    if let Some((note, color)) = status_note {
+                        ui.label(RichText::new(note).size(font_size::badge()).color(color));
+                    }
+                });
+                return;
             }
 
             match probe_state {
@@ -1544,11 +1454,7 @@ fn render_probe_info_card(
                     } else {
                         format!("{} : —   |   {} : —", t!("modal_file_size"), t!("modal_server"))
                     };
-                    ui.label(
-                        RichText::new(msg)
-                            .size(font_size::small())
-                            .color(p.text_muted),
-                    );
+                    ui.label(RichText::new(msg).size(font_size::small()).color(p.text_muted));
                 }
                 UrlProbeState::Probing => {
                     ui.label(
@@ -1565,12 +1471,7 @@ fn render_probe_info_card(
                                 .color(p.text_muted),
                         );
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(err.as_str())
-                                    .size(font_size::small())
-                                    .color(p.rose),
-                            )
-                            .wrap(),
+                            egui::Label::new(RichText::new(err.as_str()).size(font_size::small()).color(p.rose)).wrap(),
                         );
                     });
                 }
@@ -1608,11 +1509,7 @@ fn render_probe_info_card(
                             let (flag_r, _) = ui.allocate_exact_size(vec2(px(18.0), px(12.0)), Sense::hover());
                             paint_country_flag(ui.painter(), flag_r, code, p.border);
                             let cname = country_display_name(code, language);
-                            ui.label(
-                                RichText::new(cname)
-                                    .size(font_size::small())
-                                    .color(p.text_primary),
-                            );
+                            ui.label(RichText::new(cname).size(font_size::small()).color(p.text_primary));
                         }
 
                         let (tier_key, tier_color) = if *latency_ms < 80 {
@@ -1629,11 +1526,7 @@ fn render_probe_info_card(
                             t!("modal_latency_ms"),
                             t!(tier_key)
                         );
-                        ui.label(
-                            RichText::new(latency_text)
-                                .size(font_size::small())
-                                .color(tier_color),
-                        );
+                        ui.label(RichText::new(latency_text).size(font_size::small()).color(tier_color));
                     });
                 }
                 UrlProbeState::Ready(UrlProbeResult::Torrent(_)) => {}
@@ -1643,6 +1536,7 @@ fn render_probe_info_card(
 
 /// Custom singleline `TextEdit` container that guarantees exact vertical (and optional horizontal)
 /// centering regardless of `interact_size.y` or font baseline metrics.
+#[allow(clippy::too_many_arguments)]
 fn centered_singleline_edit(
     ui: &mut egui::Ui,
     p: &crate::theme::Palette,
@@ -1667,6 +1561,7 @@ fn centered_singleline_edit_password(
     centered_singleline_edit_inner(ui, p, text, width, height, Align2::LEFT_CENTER, Some(hint), None, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn centered_singleline_edit_inner(
     ui: &mut egui::Ui,
     p: &crate::theme::Palette,

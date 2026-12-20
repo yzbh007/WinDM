@@ -193,11 +193,7 @@ impl Palette {
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     let p = Palette::for_mode(mode);
-    let mut visuals = if p.is_dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
+    let mut visuals = if p.is_dark { Visuals::dark() } else { Visuals::light() };
 
     visuals.panel_fill = p.bg_canvas;
     visuals.window_fill = p.bg_panel;

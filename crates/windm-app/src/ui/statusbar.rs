@@ -82,7 +82,11 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                     render_limit_badge(
                         ui,
                         &p,
-                        &format!("{} ↓ {}", t!("status_limit_prefix"), format_limit_kb(app.settings.down_limit_kb)),
+                        &format!(
+                            "{} ↓ {}",
+                            t!("status_limit_prefix"),
+                            format_limit_kb(app.settings.down_limit_kb)
+                        ),
                         p.amber,
                     );
                 }
@@ -90,7 +94,11 @@ pub fn show(app: &WinDmApp, ui: &mut egui::Ui) {
                     render_limit_badge(
                         ui,
                         &p,
-                        &format!("{} ↑ {}", t!("status_limit_prefix"), format_limit_kb(app.settings.up_limit_kb)),
+                        &format!(
+                            "{} ↑ {}",
+                            t!("status_limit_prefix"),
+                            format_limit_kb(app.settings.up_limit_kb)
+                        ),
                         p.violet,
                     );
                 }

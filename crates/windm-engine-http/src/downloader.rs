@@ -9,9 +9,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
-use windm_core::{
-    BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps,
-};
+use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps};
 use windm_storage::CoalescedFileWriter;
 
 use crate::transport::{ProxyConfig, basic_auth_header, send_hyper_request, try_http3_probe};
@@ -90,10 +88,7 @@ struct WorkPool {
 impl WorkPool {
     fn new(segments: Vec<SegmentState>, total_bytes: u64, worker_count: usize) -> Self {
         let n_seg = segments.len();
-        let seg_ends = segments
-            .iter()
-            .map(|s| Arc::new(AtomicU64::new(s.end)))
-            .collect();
+        let seg_ends = segments.iter().map(|s| Arc::new(AtomicU64::new(s.end))).collect();
         let seg_downloaded = segments
             .iter()
             .map(|s| Arc::new(AtomicU64::new(s.downloaded)))
@@ -157,7 +152,7 @@ impl WorkPool {
         let victim = &mut self.segments[victim_idx];
         let cur = victim.current_offset();
         let old_end = victim.end;
-        let half = (old_end.saturating_sub(cur) + 1) / 2;
+        let half = old_end.saturating_sub(cur).div_ceil(2);
         if half < 256 * 1024 {
             return None;
         }
@@ -184,7 +179,7 @@ impl WorkPool {
     }
 
     fn build_buckets(&self) -> Vec<BucketState> {
-        let slots = if self.segments.len() <= 96 && self.segments.len() >= 1 && self.total_bytes == 0 {
+        let slots = if self.segments.len() <= 96 && !self.segments.is_empty() && self.total_bytes == 0 {
             self.segments.len()
         } else if self.segments.len() <= 32 {
             self.segments.len().max(1)
@@ -383,39 +378,37 @@ where
         1
     };
 
-    let segments = if !req.existing_segments.is_empty()
-        && req.existing_total_bytes == total_bytes
-        && req.part_path.exists()
-    {
-        req.existing_segments.clone()
-    } else if effective_threads == 1 || total_bytes == 0 {
-        vec![SegmentState {
-            id: 0,
-            start: 0,
-            end: if total_bytes > 0 { total_bytes - 1 } else { u64::MAX },
-            downloaded: 0,
-            done: false,
-        }]
-    } else {
-        let chunk = total_bytes / effective_threads as u64;
-        (0..effective_threads)
-            .map(|i| {
-                let start = i as u64 * chunk;
-                let end = if i + 1 == effective_threads {
-                    total_bytes - 1
-                } else {
-                    (i as u64 + 1) * chunk - 1
-                };
-                SegmentState {
-                    id: i,
-                    start,
-                    end,
-                    downloaded: 0,
-                    done: false,
-                }
-            })
-            .collect()
-    };
+    let segments =
+        if !req.existing_segments.is_empty() && req.existing_total_bytes == total_bytes && req.part_path.exists() {
+            req.existing_segments.clone()
+        } else if effective_threads == 1 || total_bytes == 0 {
+            vec![SegmentState {
+                id: 0,
+                start: 0,
+                end: if total_bytes > 0 { total_bytes - 1 } else { u64::MAX },
+                downloaded: 0,
+                done: false,
+            }]
+        } else {
+            let chunk = total_bytes / effective_threads as u64;
+            (0..effective_threads)
+                .map(|i| {
+                    let start = i as u64 * chunk;
+                    let end = if i + 1 == effective_threads {
+                        total_bytes - 1
+                    } else {
+                        (i as u64 + 1) * chunk - 1
+                    };
+                    SegmentState {
+                        id: i,
+                        start,
+                        end,
+                        downloaded: 0,
+                        done: false,
+                    }
+                })
+                .collect()
+        };
 
     let writer = Arc::new(CoalescedFileWriter::open(
         &req.part_path,
@@ -556,10 +549,7 @@ where
 
                     let mut headers = HeaderMap::new();
                     if use_auth && !auth_user.is_empty() {
-                        headers.insert(
-                            http::header::AUTHORIZATION,
-                            basic_auth_header(&auth_user, &auth_pass),
-                        );
+                        headers.insert(http::header::AUTHORIZATION, basic_auth_header(&auth_user, &auth_pass));
                     }
                     if accept_ranges && seg_end != u64::MAX {
                         let range_val = format!("bytes={cur_off}-{seg_end}");
@@ -792,9 +782,8 @@ where
     }
 
     // Extract Arc<CoalescedFileWriter> cleanly and finalize (.part -> final)
-    let owned_writer = Arc::try_unwrap(writer).map_err(|_| {
-        HttpEngineError::Io(std::io::Error::other("writer still referenced"))
-    })?;
+    let owned_writer =
+        Arc::try_unwrap(writer).map_err(|_| HttpEngineError::Io(std::io::Error::other("writer still referenced")))?;
     owned_writer.finalize(&req.final_path).await?;
     let final_total = if total_bytes > 0 {
         total_bytes
@@ -905,15 +894,9 @@ mod tests {
 
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let (_pause_tx, pause_rx) = watch::channel(false);
-        let outcome = download_http_task(
-            req,
-            Arc::new(RateLimiter::new(0)),
-            cancel_rx,
-            pause_rx,
-            |_upd| {},
-        )
-        .await
-        .unwrap();
+        let outcome = download_http_task(req, Arc::new(RateLimiter::new(0)), cancel_rx, pause_rx, |_upd| {})
+            .await
+            .unwrap();
 
         server.abort();
         assert_eq!(outcome.total_bytes, payload_arc.len() as u64);

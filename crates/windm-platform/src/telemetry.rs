@@ -99,15 +99,7 @@ fn read_process_cpu_time_100ns() -> Option<u64> {
         let mut exit = FILETIME::default();
         let mut kernel = FILETIME::default();
         let mut user = FILETIME::default();
-        if GetProcessTimes(
-            GetCurrentProcess(),
-            &mut creation,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
-        .is_ok()
-        {
+        if GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user).is_ok() {
             let k = (u64::from(kernel.dwHighDateTime) << 32) | u64::from(kernel.dwLowDateTime);
             let u = (u64::from(user.dwHighDateTime) << 32) | u64::from(user.dwLowDateTime);
             return Some(k.saturating_add(u));

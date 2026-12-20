@@ -45,13 +45,11 @@ pub fn shared_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("valid TLS protocol versions")
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("valid TLS protocol versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     Arc::new(cfg)
 }
@@ -73,7 +71,11 @@ pub fn basic_auth_header(user: &str, pass: &str) -> HeaderValue {
 
 /// Real async TCP/Proxy connectivity probe returning round-trip latency in milliseconds.
 pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String> {
-    let host = if proxy.host.is_empty() { "127.0.0.1" } else { &proxy.host };
+    let host = if proxy.host.is_empty() {
+        "127.0.0.1"
+    } else {
+        &proxy.host
+    };
     let addr = format!("{host}:{}", proxy.port);
     let start = Instant::now();
     let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr))
@@ -114,10 +116,7 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         let rtt_start = Instant::now();
         socks5_handshake(&mut s, host, port, &proxy.user, &proxy.pass).await?;
         let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
-        let peer = s
-            .peer_addr()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| proxy_addr);
+        let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| proxy_addr);
         return Ok((s, peer, tcp_rtt_ms));
     }
 
@@ -131,10 +130,7 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         let rtt_start = Instant::now();
         http_connect_tunnel(&mut s, host, port, &proxy.user, &proxy.pass).await?;
         let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
-        let peer = s
-            .peer_addr()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| proxy_addr);
+        let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| proxy_addr);
         return Ok((s, peer, tcp_rtt_ms));
     }
 
@@ -154,7 +150,10 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         .map_err(|e| format!("TCP connection failed ({target_addr}): {e}"))?;
     let tcp_rtt_ms = rtt_start.elapsed().as_millis().max(1) as u64;
     let _ = s.set_nodelay(true);
-    let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| target_addr.to_string());
+    let peer = s
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| target_addr.to_string());
     Ok((s, peer, tcp_rtt_ms))
 }
 
@@ -199,15 +198,13 @@ async fn http_connect_tunnel(
     Ok(())
 }
 
-async fn socks5_handshake(
-    stream: &mut TcpStream,
-    host: &str,
-    port: u16,
-    user: &str,
-    pass: &str,
-) -> Result<(), String> {
+async fn socks5_handshake(stream: &mut TcpStream, host: &str, port: u16, user: &str, pass: &str) -> Result<(), String> {
     let use_auth = !user.is_empty();
-    let methods: &[u8] = if use_auth { &[0x05, 0x02, 0x00, 0x02] } else { &[0x05, 0x01, 0x00] };
+    let methods: &[u8] = if use_auth {
+        &[0x05, 0x02, 0x00, 0x02]
+    } else {
+        &[0x05, 0x01, 0x00]
+    };
     stream.write_all(methods).await.map_err(|e| e.to_string())?;
     let mut resp = [0u8; 2];
     stream.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
@@ -286,7 +283,9 @@ pub async fn send_hyper_request(
             .host_str()
             .ok_or_else(|| "URL missing host".to_string())?
             .to_string();
-        let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
+        let port = parsed
+            .port_or_known_default()
+            .unwrap_or(if is_https { 443 } else { 80 });
 
         let path_and_query = match parsed.query() {
             Some(q) => format!("{}?{q}", parsed.path()),
@@ -321,22 +320,15 @@ pub async fn send_hyper_request(
 
         let (resp, proto_label) = if is_https {
             let connector = TlsConnector::from(default_h2_tls_config());
-            let server_name = ServerName::try_from(host.clone())
-                .map_err(|_| format!("Invalid TLS host: {host}"))?;
+            let server_name = ServerName::try_from(host.clone()).map_err(|_| format!("Invalid TLS host: {host}"))?;
             let buffered_tcp = tokio::io::BufReader::with_capacity(256 * 1024, tcp);
-            let tls_stream = tokio::time::timeout(
-                Duration::from_secs(15),
-                connector.connect(server_name, buffered_tcp),
-            )
-            .await
-            .map_err(|_| "TLS handshake timed out".to_string())?
-            .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            let tls_stream =
+                tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, buffered_tcp))
+                    .await
+                    .map_err(|_| "TLS handshake timed out".to_string())?
+                    .map_err(|e| format!("TLS handshake failed: {e}"))?;
 
-            let negotiated_h2 = tls_stream
-                .get_ref()
-                .1
-                .alpn_protocol()
-                .is_some_and(|p| p == b"h2");
+            let negotiated_h2 = tls_stream.get_ref().1.alpn_protocol().is_some_and(|p| p == b"h2");
 
             if negotiated_h2 {
                 let io = TokioIo::new(tls_stream);
@@ -630,7 +622,10 @@ pub async fn fetch_http_bytes(
             let frame = frame_res.map_err(|e| format!("Body read error: {e}"))?;
             if let Some(chunk) = frame.data_ref() {
                 if out.len().saturating_add(chunk.len()) > max_bytes {
-                    return Err(format!("Torrent payload exceeds {} MB limit", max_bytes / (1024 * 1024)));
+                    return Err(format!(
+                        "Torrent payload exceeds {} MB limit",
+                        max_bytes / (1024 * 1024)
+                    ));
                 }
                 out.extend_from_slice(chunk);
             }

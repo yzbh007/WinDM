@@ -55,7 +55,7 @@ pub fn normalize_download_url(raw: &str) -> String {
             let rest = &trimmed[prefix.len()..];
             let rest_no_slashes = rest.trim_start_matches('/');
             if !rest_no_slashes.is_empty() {
-                return format!("{}://{rest_no_slashes}", &trimmed[..scheme.len()].to_ascii_lowercase());
+                return format!("{}://{rest_no_slashes}", trimmed[..scheme.len()].to_ascii_lowercase());
             }
         }
     }
@@ -130,9 +130,9 @@ pub fn match_clipboard_download_url(raw: &str, file_types: &str, excluded_sites:
 
     // Extract authority (host) and path without query/fragment
     let after_scheme = normalized.split_once("://")?.1;
-    let (authority, path_and_query) = match after_scheme.find('/') {
-        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
-        None => return None,
+    let (authority, path_and_query) = {
+        let idx = after_scheme.find('/')?;
+        (&after_scheme[..idx], &after_scheme[idx..])
     };
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = host_port.split(':').next().unwrap_or(host_port);
@@ -262,10 +262,16 @@ mod tests {
         assert_eq!(detect_protocol("ftp:/a.com/x.tar"), Some(Protocol::Ftp));
         assert_eq!(detect_protocol("magnet:?xt=urn:btih:abc"), Some(Protocol::Magnet));
         assert_eq!(detect_protocol("https://a.com/x.torrent"), Some(Protocol::Bt));
-        assert_eq!(detect_protocol("https://a.com/x.torrent?token=123#top"), Some(Protocol::Bt));
+        assert_eq!(
+            detect_protocol("https://a.com/x.torrent?token=123#top"),
+            Some(Protocol::Bt)
+        );
         assert_eq!(detect_protocol("\"D:\\downloads\\ubuntu.torrent\""), Some(Protocol::Bt));
         assert_eq!(normalize_download_url("\"D:\\a\\b.torrent\""), "D:\\a\\b.torrent");
-        assert_eq!(normalize_download_url("file:///D:/my%20torrents/a.torrent"), "D:\\my torrents\\a.torrent");
+        assert_eq!(
+            normalize_download_url("file:///D:/my%20torrents/a.torrent"),
+            "D:\\my torrents\\a.torrent"
+        );
     }
 
     #[test]
@@ -274,19 +280,11 @@ mod tests {
         let excluded = crate::settings::default_clipboard_excluded_sites();
 
         assert_eq!(
-            match_clipboard_download_url(
-                "ftp:/ftp.ddbj.nig.ac.jp/software/dfast/cog.tar.gz",
-                &types,
-                &excluded,
-            ),
+            match_clipboard_download_url("ftp:/ftp.ddbj.nig.ac.jp/software/dfast/cog.tar.gz", &types, &excluded,),
             Some("ftp://ftp.ddbj.nig.ac.jp/software/dfast/cog.tar.gz".to_string())
         );
         assert_eq!(
-            match_clipboard_download_url(
-                "https://example.com/files/archive.001?token=123",
-                &types,
-                &excluded,
-            ),
+            match_clipboard_download_url("https://example.com/files/archive.001?token=123", &types, &excluded,),
             Some("https://example.com/files/archive.001?token=123".to_string())
         );
         assert_eq!(

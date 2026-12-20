@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use rust_i18n::t;
 use windm_core::{
-    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView,
-    Task, TaskStatus, ThemeMode, ToastQueue, match_clipboard_download_url,
+    AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView, Task,
+    TaskStatus, ThemeMode, ToastQueue, match_clipboard_download_url,
 };
 use windm_engine_bt::{TorrentPreview, parse_torrent_bytes};
 use windm_platform::{
@@ -332,10 +332,8 @@ impl WinDmApp {
     pub fn refresh_completed_files(&mut self) -> usize {
         let mut missing = 0usize;
         for task in &mut self.tasks {
-            if task.status == TaskStatus::Completed {
-                if task.refresh_file_presence() {
-                    missing += 1;
-                }
+            if task.status == TaskStatus::Completed && task.refresh_file_presence() {
+                missing += 1;
             }
         }
         self.save_tasks();

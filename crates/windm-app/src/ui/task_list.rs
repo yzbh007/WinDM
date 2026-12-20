@@ -1,6 +1,4 @@
-use egui::{
-    Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
-};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use rust_i18n::t;
 use windm_core::{
     BucketState, CompletedProtoFilter, DownloadingStatusFilter, NavView, Protocol, Task, TaskStatus, format_eta,
@@ -65,7 +63,11 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     crate::theme::paint_h_divider(ui.painter(), sr.left(), sr.right(), sr.bottom() - 1.0, p.border);
 
     // 2. Reserve bottom area for inspector if open
-    let inspector_h = if app.inspector_open { layout::inspector_height() } else { 0.0 };
+    let inspector_h = if app.inspector_open {
+        layout::inspector_height()
+    } else {
+        0.0
+    };
     let list_h = (ui.available_height() - inspector_h).max(px(120.0));
 
     // 3. Scrollable Task List
@@ -108,12 +110,29 @@ fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
         (DownloadingStatusFilter::All, t!("filter_all"), all, None),
         (DownloadingStatusFilter::Active, t!("filter_active"), active, None),
         (DownloadingStatusFilter::Queued, t!("filter_queued"), queued, None),
-        (DownloadingStatusFilter::Paused, t!("filter_paused"), paused, Some(p.amber)),
-        (DownloadingStatusFilter::Failed, t!("filter_failed"), failed, Some(p.rose)),
+        (
+            DownloadingStatusFilter::Paused,
+            t!("filter_paused"),
+            paused,
+            Some(p.amber),
+        ),
+        (
+            DownloadingStatusFilter::Failed,
+            t!("filter_failed"),
+            failed,
+            Some(p.rose),
+        ),
     ];
 
     for (key, label, count, count_color) in pills {
-        if filter_pill(ui, app, label.as_ref(), count, app.sub_status_filter == key, count_color) {
+        if filter_pill(
+            ui,
+            app,
+            label.as_ref(),
+            count,
+            app.sub_status_filter == key,
+            count_color,
+        ) {
             app.sub_status_filter = key;
         }
     }
@@ -129,11 +148,7 @@ fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
     );
     ui.add_space(px(6.0));
 
-    let done: Vec<&Task> = app
-        .tasks
-        .iter()
-        .filter(|t| t.status == TaskStatus::Completed)
-        .collect();
+    let done: Vec<&Task> = app.tasks.iter().filter(|t| t.status == TaskStatus::Completed).collect();
     let all = done.len();
     let http = done.iter().filter(|t| t.proto == Protocol::Http).count();
     let ftp = done.iter().filter(|t| t.proto == Protocol::Ftp).count();
@@ -177,11 +192,7 @@ fn filter_pill(
         0.0,
         egui::TextFormat::simple(font.clone(), label_fg),
     );
-    job.append(
-        &count.to_string(),
-        0.0,
-        egui::TextFormat::simple(font, num_fg),
-    );
+    job.append(&count.to_string(), 0.0, egui::TextFormat::simple(font, num_fg));
     let galley = ui.painter().layout_job(job);
     let desired = vec2(galley.size().x + px(18.0), px(25.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
@@ -202,13 +213,8 @@ fn filter_pill(
         } else {
             Stroke::new(1.0, p.border)
         };
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(7),
-            fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect(rect, CornerRadius::same(7), fill, stroke, egui::StrokeKind::Inside);
         ui.painter().galley(
             pos2(rect.left() + px(9.0), rect.center().y - galley.size().y * 0.5),
             galley,
@@ -358,19 +364,11 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.bg_elevated,
     ) {
         let missing = app.refresh_completed_files();
-        app.toasts
-            .push(format!("{} ({missing})", t!("toast_refreshed_files")));
+        app.toasts.push(format!("{} ({missing})", t!("toast_refreshed_files")));
     }
 }
 
-fn icon_text_btn(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    fg: Color32,
-    bg_normal: Color32,
-    bg_hover: Color32,
-) -> bool {
+fn icon_text_btn(ui: &mut Ui, icon: Icon, label: &str, fg: Color32, bg_normal: Color32, bg_hover: Color32) -> bool {
     let font = egui::FontId::proportional(font_size::small());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
     let desired = vec2(px(13.0) + px(6.0) + galley.size().x + px(16.0), px(26.0));
@@ -380,10 +378,8 @@ fn icon_text_btn(
         if fill != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
         }
-        let icon_rect = egui::Rect::from_center_size(
-            pos2(rect.left() + px(14.0), rect.center().y),
-            vec2(px(13.0), px(13.0)),
-        );
+        let icon_rect =
+            egui::Rect::from_center_size(pos2(rect.left() + px(14.0), rect.center().y), vec2(px(13.0), px(13.0)));
         paint_icon(ui.painter(), icon_rect, icon, fg);
         ui.painter().galley(
             pos2(rect.left() + px(25.0), rect.center().y - galley.size().y * 0.5),
@@ -440,9 +436,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         let card_fill = if selected { p.bg_card } else { p.bg_panel };
         let card_id = ui.scope_id().with(("task_row_body", &task_id));
         let prev_rect = ui.ctx().memory(|m| m.data.get_temp::<egui::Rect>(card_id));
-        let card_hovered = prev_rect
-            .zip(pointer_pos)
-            .is_some_and(|(r, pos)| r.contains(pos));
+        let card_hovered = prev_rect.zip(pointer_pos).is_some_and(|(r, pos)| r.contains(pos));
         if card_hovered && app.dragging_task_id.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -622,7 +616,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     {
                                         pending_action = Some(RowAction::Resume(task_id.clone()));
                                     }
-                                    if !task.proto.is_p2p() && std::path::Path::new(&task.part_path()).exists()
+                                    if !task.proto.is_p2p()
+                                        && std::path::Path::new(&task.part_path()).exists()
                                         && icon_button(
                                             ui,
                                             Icon::Save,
@@ -774,11 +769,14 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                                 p.alpha(p.rose, 36),
                                                 Some(Stroke::new(1.0, p.alpha(p.rose, 90))),
                                             );
-                                        } else if task.status == TaskStatus::Completed
-                                            && !task.missing_files.is_empty()
+                                        } else if task.status == TaskStatus::Completed && !task.missing_files.is_empty()
                                         {
-                                            let checked_total =
-                                                task.files.iter().filter(|f| f.checked).count().max(task.missing_files.len());
+                                            let checked_total = task
+                                                .files
+                                                .iter()
+                                                .filter(|f| f.checked)
+                                                .count()
+                                                .max(task.missing_files.len());
                                             let partial_label = format!(
                                                 "{} ({}/{})",
                                                 t!("task_files_partial_missing"),
@@ -817,199 +815,200 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     ui.spacing_mut().interact_size.y = 0.0;
                                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                            // Row 2: Progress bar (for non-completed tasks)
-                            let pct = task.progress_pct();
-                            if task.status != TaskStatus::Completed {
-                                ui.add_space(px(3.5));
-                                let bar_h = px(4.5);
-                                let (bar_rect, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), bar_h),
-                                    Sense::hover(),
-                                );
-                                ui.painter().rect_filled(bar_rect, bar_h * 0.5, p.bg_elevated);
-                                let fill_w = (bar_rect.width() * (pct as f32 / 100.0)).max(0.0);
-                                if fill_w > 0.0 {
-                                    let bar_color = match task.status {
-                                        TaskStatus::Completed => p.emerald,
-                                        TaskStatus::Paused => p.amber,
-                                        TaskStatus::Failed => p.rose,
-                                        TaskStatus::Queued => p.text_muted,
-                                        TaskStatus::Active => {
-                                            if task.proto.is_p2p() {
-                                                p.violet
-                                            } else {
-                                                p.sky_btn_hover
-                                            }
-                                        }
-                                    };
-                                    let filled = egui::Rect::from_min_size(
-                                        bar_rect.min,
-                                        vec2(fill_w, bar_h),
-                                    );
-                                    ui.painter().rect_filled(filled, bar_h * 0.5, bar_color);
-                                }
-                            }
-
-                            // Row 3: Size/Pct/Conn on left + Status/Speed/ETA on right
-                            ui.add_space(px(3.5));
-                            ui.horizontal(|ui| {
-                                let meta_size = px(11.0);
-                                if task.status == TaskStatus::Completed {
-                                    ui.label(
-                                        RichText::new(format_size_mb(task.total_mb))
-                                            .monospace()
-                                            .size(meta_size)
-                                            .color(p.text_secondary),
-                                    );
-                                    if let Some(ts) = task.completed_at {
-                                        let time_str = windm_platform::format_local_timestamp(ts);
-                                        if !time_str.is_empty() {
-                                            let mut text = format!("・{} {time_str}", t!("task_completed_at"));
-                                            if let Some(ms) = task.elapsed_ms {
-                                                text.push_str(&format!(
-                                                    " ({} {})",
-                                                    t!("task_elapsed"),
-                                                    format_duration_hms(ms)
-                                                ));
-                                            }
-                                            ui.label(
-                                                RichText::new(text)
-                                                    .monospace()
-                                                    .size(meta_size)
-                                                    .color(p.text_muted),
-                                            );
+                                    // Row 2: Progress bar (for non-completed tasks)
+                                    let pct = task.progress_pct();
+                                    if task.status != TaskStatus::Completed {
+                                        ui.add_space(px(3.5));
+                                        let bar_h = px(4.5);
+                                        let (bar_rect, _) =
+                                            ui.allocate_exact_size(vec2(ui.available_width(), bar_h), Sense::hover());
+                                        ui.painter().rect_filled(bar_rect, bar_h * 0.5, p.bg_elevated);
+                                        let fill_w = (bar_rect.width() * (pct as f32 / 100.0)).max(0.0);
+                                        if fill_w > 0.0 {
+                                            let bar_color = match task.status {
+                                                TaskStatus::Completed => p.emerald,
+                                                TaskStatus::Paused => p.amber,
+                                                TaskStatus::Failed => p.rose,
+                                                TaskStatus::Queued => p.text_muted,
+                                                TaskStatus::Active => {
+                                                    if task.proto.is_p2p() {
+                                                        p.violet
+                                                    } else {
+                                                        p.sky_btn_hover
+                                                    }
+                                                }
+                                            };
+                                            let filled = egui::Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
+                                            ui.painter().rect_filled(filled, bar_h * 0.5, bar_color);
                                         }
                                     }
-                                } else {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} / {} ({:.1}%)",
-                                            format_size_mb(task.downloaded_mb),
-                                            format_size_mb(task.total_mb),
-                                            pct
-                                        ))
-                                        .monospace()
-                                        .size(meta_size)
-                                        .color(p.text_secondary),
-                                    );
-                                    if task.status == TaskStatus::Active {
-                                        let conn_str = if task.proto.is_p2p() {
-                                            format!("{} {}", task.peers, t!("task_peers_unit"))
-                                        } else {
-                                            format!("{} {}", task.threads, t!("task_threads_unit"))
-                                        };
-                                        ui.label(
-                                            RichText::new(conn_str)
-                                                .monospace()
-                                                .size(meta_size)
-                                                .color(p.text_muted),
-                                        );
-                                    }
-                                }
 
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    match task.status {
-                                        TaskStatus::Active => {
+                                    // Row 3: Size/Pct/Conn on left + Status/Speed/ETA on right
+                                    ui.add_space(px(3.5));
+                                    ui.horizontal(|ui| {
+                                        let meta_size = px(11.0);
+                                        if task.status == TaskStatus::Completed {
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{} {}",
-                                                    t!("task_eta_prefix"),
-                                                    format_eta(task)
-                                                ))
-                                                .monospace()
-                                                .size(meta_size)
-                                                .color(p.text_secondary),
-                                            );
-                                            if task.up_speed > 0.0 {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "↑ {}",
-                                                        format_speed_mbps(task.up_speed)
-                                                    ))
+                                                RichText::new(format_size_mb(task.total_mb))
                                                     .monospace()
                                                     .size(meta_size)
-                                                    .color(p.violet),
-                                                );
-                                            }
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "↓ {}",
-                                                    format_speed_mbps(task.down_speed)
-                                                ))
-                                                .monospace()
-                                                .strong()
-                                                .size(meta_size)
-                                                .color(p.sky),
+                                                    .color(p.text_secondary),
                                             );
-                                        }
-                                        TaskStatus::Queued => {
-                                            inline_badge(
-                                                ui,
-                                                t!("task_status_queued").as_ref(),
-                                                egui::FontId::monospace(px(10.5)),
-                                                p.text_secondary,
-                                                p.bg_elevated,
-                                                None,
-                                            );
-                                        }
-                                        TaskStatus::Paused | TaskStatus::Failed => {}
-                                        TaskStatus::Completed => {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} {} · {} {}",
-                                                    t!("task_avg_speed"),
-                                                    format_speed_mbps(task.avg_speed),
-                                                    t!("task_peak_speed"),
-                                                    format_speed_mbps(task.peak_speed)
-                                                ))
-                                                .monospace()
-                                                .size(meta_size)
-                                                .color(p.text_secondary),
-                                            );
-                                            if task.seeding {
-                                                ui.add_space(px(6.0));
-                                                let seed_text = format!(
-                                                    "{} ↑ {} · {} {:.2}",
-                                                    t!("task_seeding"),
-                                                    format_speed_mbps(task.up_speed),
-                                                    t!("task_share_ratio"),
-                                                    task.share_ratio
-                                                );
-                                                let font = egui::FontId::proportional(px(10.0));
-                                                let galley = ui.painter().layout_no_wrap(seed_text, font, p.emerald);
-                                                let pad_x = px(6.0);
-                                                let badge_sz = vec2(galley.size().x + pad_x * 2.0, galley.size().y + px(2.0));
-                                                let (rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
-                                                if ui.is_rect_visible(rect) {
-                                                    // Align vertically with sibling right-aligned labels.
-                                                    let y_shift = -px(1.0);
-                                                    let drawn = rect.translate(vec2(0.0, y_shift));
-                                                    ui.painter().rect_filled(drawn, CornerRadius::same(4), p.alpha(p.emerald, 30));
-                                                    let text_pos = pos2(
-                                                        drawn.center().x - galley.size().x * 0.5,
-                                                        drawn.center().y - galley.size().y * 0.5,
+                                            if let Some(ts) = task.completed_at {
+                                                let time_str = windm_platform::format_local_timestamp(ts);
+                                                if !time_str.is_empty() {
+                                                    let mut text = format!("・{} {time_str}", t!("task_completed_at"));
+                                                    if let Some(ms) = task.elapsed_ms {
+                                                        text.push_str(&format!(
+                                                            " ({} {})",
+                                                            t!("task_elapsed"),
+                                                            format_duration_hms(ms)
+                                                        ));
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(text)
+                                                            .monospace()
+                                                            .size(meta_size)
+                                                            .color(p.text_muted),
                                                     );
-                                                    ui.painter().galley(text_pos, galley, p.emerald);
                                                 }
                                             }
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} / {} ({:.1}%)",
+                                                    format_size_mb(task.downloaded_mb),
+                                                    format_size_mb(task.total_mb),
+                                                    pct
+                                                ))
+                                                .monospace()
+                                                .size(meta_size)
+                                                .color(p.text_secondary),
+                                            );
+                                            if task.status == TaskStatus::Active {
+                                                let conn_str = if task.proto.is_p2p() {
+                                                    format!("{} {}", task.peers, t!("task_peers_unit"))
+                                                } else {
+                                                    format!("{} {}", task.threads, t!("task_threads_unit"))
+                                                };
+                                                ui.label(
+                                                    RichText::new(conn_str)
+                                                        .monospace()
+                                                        .size(meta_size)
+                                                        .color(p.text_muted),
+                                                );
+                                            }
                                         }
-                                    }
-                                });
-                            });
 
-                            if task.status == TaskStatus::Failed && !task.error_msg.is_empty() {
-                                ui.add_space(px(3.0));
-                                let localized_err = localize_error_message(&task.error_msg);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(localized_err)
-                                            .monospace()
-                                            .size(px(11.0))
-                                            .color(p.rose),
-                                    )
-                                    .wrap(),
-                                );
-                            }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            match task.status {
+                                                TaskStatus::Active => {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} {}",
+                                                            t!("task_eta_prefix"),
+                                                            format_eta(task)
+                                                        ))
+                                                        .monospace()
+                                                        .size(meta_size)
+                                                        .color(p.text_secondary),
+                                                    );
+                                                    if task.up_speed > 0.0 {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "↑ {}",
+                                                                format_speed_mbps(task.up_speed)
+                                                            ))
+                                                            .monospace()
+                                                            .size(meta_size)
+                                                            .color(p.violet),
+                                                        );
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "↓ {}",
+                                                            format_speed_mbps(task.down_speed)
+                                                        ))
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(meta_size)
+                                                        .color(p.sky),
+                                                    );
+                                                }
+                                                TaskStatus::Queued => {
+                                                    inline_badge(
+                                                        ui,
+                                                        t!("task_status_queued").as_ref(),
+                                                        egui::FontId::monospace(px(10.5)),
+                                                        p.text_secondary,
+                                                        p.bg_elevated,
+                                                        None,
+                                                    );
+                                                }
+                                                TaskStatus::Paused | TaskStatus::Failed => {}
+                                                TaskStatus::Completed => {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} {} · {} {}",
+                                                            t!("task_avg_speed"),
+                                                            format_speed_mbps(task.avg_speed),
+                                                            t!("task_peak_speed"),
+                                                            format_speed_mbps(task.peak_speed)
+                                                        ))
+                                                        .monospace()
+                                                        .size(meta_size)
+                                                        .color(p.text_secondary),
+                                                    );
+                                                    if task.seeding {
+                                                        ui.add_space(px(6.0));
+                                                        let seed_text = format!(
+                                                            "{} ↑ {} · {} {:.2}",
+                                                            t!("task_seeding"),
+                                                            format_speed_mbps(task.up_speed),
+                                                            t!("task_share_ratio"),
+                                                            task.share_ratio
+                                                        );
+                                                        let font = egui::FontId::proportional(px(10.0));
+                                                        let galley =
+                                                            ui.painter().layout_no_wrap(seed_text, font, p.emerald);
+                                                        let pad_x = px(6.0);
+                                                        let badge_sz = vec2(
+                                                            galley.size().x + pad_x * 2.0,
+                                                            galley.size().y + px(2.0),
+                                                        );
+                                                        let (rect, _) =
+                                                            ui.allocate_exact_size(badge_sz, Sense::hover());
+                                                        if ui.is_rect_visible(rect) {
+                                                            // Align vertically with sibling right-aligned labels.
+                                                            let y_shift = -px(1.0);
+                                                            let drawn = rect.translate(vec2(0.0, y_shift));
+                                                            ui.painter().rect_filled(
+                                                                drawn,
+                                                                CornerRadius::same(4),
+                                                                p.alpha(p.emerald, 30),
+                                                            );
+                                                            let text_pos = pos2(
+                                                                drawn.center().x - galley.size().x * 0.5,
+                                                                drawn.center().y - galley.size().y * 0.5,
+                                                            );
+                                                            ui.painter().galley(text_pos, galley, p.emerald);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    if task.status == TaskStatus::Failed && !task.error_msg.is_empty() {
+                                        ui.add_space(px(3.0));
+                                        let localized_err = localize_error_message(&task.error_msg);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(localized_err).monospace().size(px(11.0)).color(p.rose),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
                                 },
                             );
                         },
@@ -1040,7 +1039,11 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
             && card_rect.contains(pos)
         {
             let is_top = pos.y < card_rect.center().y;
-            let y = if is_top { card_rect.top() - 1.0 } else { card_rect.bottom() + 1.0 };
+            let y = if is_top {
+                card_rect.top() - 1.0
+            } else {
+                card_rect.bottom() + 1.0
+            };
             let p0 = pos2(card_rect.left() + 6.0, y);
             let p1 = pos2(card_rect.right() - 6.0, y);
             ui.painter().line_segment([p0, p1], Stroke::new(2.5, p.sky_btn_hover));
@@ -1067,13 +1070,13 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     }
 
     // Complete drag-and-drop on pointer release
-    if primary_released && let Some(drag_id) = app.dragging_task_id.take() {
-        if let Some((target_id, insert_before)) = drop_target
-            && let Some(moved_name) = reorder_task(&mut app.tasks, &drag_id, &target_id, insert_before)
-        {
-            app.save_tasks();
-            app.toasts.push(format!("{}: {moved_name}", t!("toast_reordered")));
-        }
+    if primary_released
+        && let Some(drag_id) = app.dragging_task_id.take()
+        && let Some((target_id, insert_before)) = drop_target
+        && let Some(moved_name) = reorder_task(&mut app.tasks, &drag_id, &target_id, insert_before)
+    {
+        app.save_tasks();
+        app.toasts.push(format!("{}: {moved_name}", t!("toast_reordered")));
     }
 
     // Apply row action after loop borrow ends
@@ -1121,8 +1124,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
         RowAction::RemoveIncomplete(id) => {
             if let Some(pos) = app.tasks.iter().position(|t| t.id == id) {
                 let removed = app.tasks.remove(pos);
-                app.runtime
-                    .cancel_and_cleanup(&removed, &app.settings.download_dir);
+                app.runtime.cancel_and_cleanup(&removed, &app.settings.download_dir);
                 if app.selected_task_id.as_deref() == Some(id.as_str()) {
                     app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
                 }
@@ -1195,8 +1197,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                         }
                         app.save_tasks();
                         app.reconcile_queue();
-                        app.toasts
-                            .push(format!("{}: {new_path}", t!("toast_saved_as")));
+                        app.toasts.push(format!("{}: {new_path}", t!("toast_saved_as")));
                     }
                     Err(e) => {
                         app.toasts.push(format!("{}: {e}", t!("toast_download_failed")));
@@ -1217,14 +1218,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
     }
 }
 
-fn inline_badge(
-    ui: &mut Ui,
-    text: &str,
-    font: egui::FontId,
-    fg: Color32,
-    fill: Color32,
-    stroke: Option<Stroke>,
-) {
+fn inline_badge(ui: &mut Ui, text: &str, font: egui::FontId, fg: Color32, fill: Color32, stroke: Option<Stroke>) {
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
     let badge_sz = vec2(galley.size().x + px(12.0), galley.size().y + px(4.0));
     let (rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());

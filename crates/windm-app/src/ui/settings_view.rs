@@ -222,8 +222,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         t!("settings_clipboard_monitor_desc").as_ref(),
                                         |_| {},
                                     ) {
-                                        app.clipboard_watcher
-                                            .set_enabled(app.settings.clipboard_monitor);
+                                        app.clipboard_watcher.set_enabled(app.settings.clipboard_monitor);
                                         app.save_settings();
                                     }
 
@@ -243,15 +242,21 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                         .size(font_size::small())
                                                         .color(p.text_secondary),
                                                 );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if ui.small_button(t!("settings_restore_default").as_ref()).clicked() {
-                                                        app.settings.clipboard_file_types =
-                                                            default_clipboard_file_types();
-                                                        app.settings.clipboard_excluded_sites =
-                                                            default_clipboard_excluded_sites();
-                                                        app.save_settings();
-                                                    }
-                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .small_button(t!("settings_restore_default").as_ref())
+                                                            .clicked()
+                                                        {
+                                                            app.settings.clipboard_file_types =
+                                                                default_clipboard_file_types();
+                                                            app.settings.clipboard_excluded_sites =
+                                                                default_clipboard_excluded_sites();
+                                                            app.save_settings();
+                                                        }
+                                                    },
+                                                );
                                             });
                                             ui.add_space(px(4.0));
                                             if ui
@@ -393,7 +398,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 )
                                                 .changed()
                                             {
-                                                app.settings.down_limit_kb = app.settings.down_limit_kb.clamp(60, 51200);
+                                                app.settings.down_limit_kb =
+                                                    app.settings.down_limit_kb.clamp(60, 51200);
                                                 limit_changed = true;
                                             }
                                         });
@@ -469,10 +475,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                 } else {
                                                     p.bg_card
                                                 };
-                                                let stroke = Stroke::new(
-                                                    1.0,
-                                                    if active { p.sky } else { p.border },
-                                                );
+                                                let stroke = Stroke::new(1.0, if active { p.sky } else { p.border });
                                                 col_ui.painter().rect(
                                                     rect,
                                                     CornerRadius::same(8),
@@ -570,29 +573,37 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                             .color(p.text_muted),
                                                     );
                                                 });
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    let badge_col = if app.backend_info.is_gpu { p.emerald } else { p.amber };
-                                                    Frame::NONE
-                                                        .fill(p.alpha(badge_col, 32))
-                                                        .stroke(Stroke::new(1.0, p.alpha(badge_col, 90)))
-                                                        .corner_radius(CornerRadius::same(8))
-                                                        .inner_margin(Margin::symmetric(px_i8(9), px_i8(4)))
-                                                        .show(ui, |ui| {
-                                                            ui.horizontal(|ui| {
-                                                                let (dot, _) = ui.allocate_exact_size(
-                                                                    vec2(px(6.5), px(6.5)),
-                                                                    Sense::hover(),
-                                                                );
-                                                                ui.painter().circle_filled(dot.center(), px(3.2), badge_col);
-                                                                ui.label(
-                                                                    RichText::new(&app.backend_info.detail_label)
-                                                                        .monospace()
-                                                                        .size(font_size::small())
-                                                                        .color(badge_col),
-                                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        let badge_col =
+                                                            if app.backend_info.is_gpu { p.emerald } else { p.amber };
+                                                        Frame::NONE
+                                                            .fill(p.alpha(badge_col, 32))
+                                                            .stroke(Stroke::new(1.0, p.alpha(badge_col, 90)))
+                                                            .corner_radius(CornerRadius::same(8))
+                                                            .inner_margin(Margin::symmetric(px_i8(9), px_i8(4)))
+                                                            .show(ui, |ui| {
+                                                                ui.horizontal(|ui| {
+                                                                    let (dot, _) = ui.allocate_exact_size(
+                                                                        vec2(px(6.5), px(6.5)),
+                                                                        Sense::hover(),
+                                                                    );
+                                                                    ui.painter().circle_filled(
+                                                                        dot.center(),
+                                                                        px(3.2),
+                                                                        badge_col,
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(&app.backend_info.detail_label)
+                                                                            .monospace()
+                                                                            .size(font_size::small())
+                                                                            .color(badge_col),
+                                                                    );
+                                                                });
                                                             });
-                                                        });
-                                                });
+                                                    },
+                                                );
                                             });
                                         });
 

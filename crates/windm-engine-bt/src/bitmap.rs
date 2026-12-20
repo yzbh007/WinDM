@@ -56,7 +56,8 @@ where
         }
     }
 
-    if is_downloading && writing_marked == 0
+    if is_downloading
+        && writing_marked == 0
         && let Some(first_pending) = out.iter_mut().find(|b| **b == BucketState::Pending)
     {
         *first_pending = BucketState::Writing;

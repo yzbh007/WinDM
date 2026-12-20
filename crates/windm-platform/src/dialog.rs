@@ -21,12 +21,9 @@ pub fn pick_folder(initial_dir: Option<&str>) -> Option<String> {
             let should_uninit = coinit.is_ok();
 
             let result = (|| -> Option<String> {
-                let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
                 let opts = dialog.GetOptions().ok()?;
-                dialog
-                    .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-                    .ok()?;
+                dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
 
                 if let Some(dir) = initial_dir
                     && Path::new(dir).is_dir()
@@ -86,12 +83,9 @@ pub fn pick_torrent_file(initial_dir: Option<&str>) -> Option<String> {
             let should_uninit = coinit.is_ok();
 
             let result = (|| -> Option<String> {
-                let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
                 let opts = dialog.GetOptions().ok()?;
-                dialog
-                    .SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)
-                    .ok()?;
+                dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
 
                 let name_torrent: Vec<u16> = OsStr::new("BitTorrent (*.torrent)")
                     .encode_wide()
@@ -105,10 +99,7 @@ pub fn pick_torrent_file(initial_dir: Option<&str>) -> Option<String> {
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
-                let spec_all: Vec<u16> = OsStr::new("*.*")
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect();
+                let spec_all: Vec<u16> = OsStr::new("*.*").encode_wide().chain(std::iter::once(0)).collect();
                 let filters = [
                     COMDLG_FILTERSPEC {
                         pszName: PCWSTR(name_torrent.as_ptr()),
@@ -179,8 +170,7 @@ pub fn save_file_as(initial_path: &str) -> Option<String> {
             let should_uninit = coinit.is_ok();
 
             let result = (|| -> Option<String> {
-                let dialog: IFileSaveDialog =
-                    CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
                 let opts = dialog.GetOptions().ok()?;
                 dialog
                     .SetOptions(opts | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)

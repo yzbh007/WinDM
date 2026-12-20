@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
-use windm_core::PreallocMode;
+use windm_core::{FileConflictPolicy, PreallocMode, TEMP_DIR_NAME};
 
 /// High-throughput random-access file writer with Write Coalescing buffer and Windows sparse/full preallocation.
 pub struct CoalescedFileWriter {
@@ -32,7 +32,7 @@ impl CoalescedFileWriter {
         if let Some(parent) = part_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            ensure_temp_dir(parent)?;
         }
 
         let file = OpenOptions::new()
@@ -151,10 +151,16 @@ impl CoalescedFileWriter {
         tokio::task::spawn_blocking(move || {
             drop(file);
 
+            if let Some(parent) = final_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
             if final_path.exists() {
                 std::fs::remove_file(&final_path)?;
             }
             std::fs::rename(&part_path, &final_path)?;
+            prune_empty_temp_dir(&part_path);
             Ok(())
         })
         .await
@@ -199,17 +205,389 @@ pub async fn remove_file_if_exists(path: PathBuf) {
 
 /// Move a completed `.part` file to `final_path`, falling back to copy+delete across drives.
 pub fn move_part_to_final(part_path: &Path, final_path: &Path) -> io::Result<()> {
+    if let Some(parent) = final_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
     if final_path.exists() {
         std::fs::remove_file(final_path)?;
     }
     match std::fs::rename(part_path, final_path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            prune_empty_temp_dir(part_path);
+            Ok(())
+        }
         Err(_) => {
             std::fs::copy(part_path, final_path)?;
             let _ = std::fs::remove_file(part_path);
+            prune_empty_temp_dir(part_path);
             Ok(())
         }
     }
+}
+
+/// Create `dir` (and parents), marking any `.windm_tmp` directory component as hidden on Windows.
+pub fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if let Some(tmp_root) = find_temp_root(dir) {
+        hide_dir_if_windows(&tmp_root);
+    }
+    Ok(())
+}
+
+/// Remove empty directories walking upward from `path_inside_tmp` up to and including `.windm_tmp`.
+/// Never touches the user's download directory above `.windm_tmp`.
+pub fn prune_empty_temp_dir(path_inside_tmp: &Path) {
+    let Some(tmp_root) = find_temp_root(path_inside_tmp) else {
+        return;
+    };
+    let mut cur = if path_inside_tmp.is_dir() {
+        path_inside_tmp.to_path_buf()
+    } else {
+        match path_inside_tmp.parent() {
+            Some(p) => p.to_path_buf(),
+            None => return,
+        }
+    };
+    while cur.starts_with(&tmp_root) {
+        if std::fs::remove_dir(&cur).is_err() {
+            break;
+        }
+        if cur == tmp_root {
+            break;
+        }
+        match cur.parent() {
+            Some(p) => cur = p.to_path_buf(),
+            None => break,
+        }
+    }
+}
+
+fn find_temp_root(path: &Path) -> Option<PathBuf> {
+    let mut acc = PathBuf::new();
+    for comp in path.components() {
+        acc.push(comp);
+        if comp.as_os_str() == TEMP_DIR_NAME {
+            return Some(acc);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn hide_dir_if_windows(dir: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+    };
+    use windows::core::PCWSTR;
+
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN.0) == 0 {
+            let _ = SetFileAttributesW(PCWSTR(wide.as_ptr()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_HIDDEN.0));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_dir_if_windows(_dir: &Path) {}
+
+#[derive(Debug, Clone)]
+pub struct BtMoveOutcome {
+    /// Final path of the primary moved file or top-level folder in `final_base_dir`.
+    pub final_path: Option<PathBuf>,
+    /// Directory to pass to `librqbit` when remounting for seeding (when `can_remount` is true).
+    pub remount_dir: PathBuf,
+    /// Whether moved layout still matches torrent metadata 1:1 for immediate seeding remount.
+    pub can_remount: bool,
+}
+
+/// Move completed BT/Magnet files from `staging_root` (`<download_dir>/.windm_tmp/<task_id>`)
+/// into `final_base_dir` (`<download_dir>`), honoring `FileConflictPolicy`.
+///
+/// - When `selected_rel_files` is `Some(files)` (partial download): only selected files are moved,
+///   then `staging_root` (including all unselected placeholder files) is deleted; `can_remount` is `false`.
+/// - When `selected_rel_files` is `None` (full download): all entries are moved with zero-copy same-volume
+///   renames (merging directories file-by-file on `Overwrite`), and `can_remount` indicates whether
+///   `librqbit` can immediately remount at `remount_dir` to continue seeding.
+pub fn move_bt_staging_to_final(
+    staging_root: &Path,
+    resolved_staging_dir: &Path,
+    final_base_dir: &Path,
+    selected_rel_files: Option<&[String]>,
+    policy: FileConflictPolicy,
+) -> io::Result<BtMoveOutcome> {
+    std::fs::create_dir_all(final_base_dir)?;
+
+    let wrapper_rel = resolved_staging_dir
+        .strip_prefix(staging_root)
+        .ok()
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
+    // Case 1: Partial BT download — move only selected files, wipe unselected placeholders, do not seed.
+    if let Some(selected) = selected_rel_files {
+        let mut first_moved: Option<PathBuf> = None;
+        let dst_base = match &wrapper_rel {
+            Some(w) => final_base_dir.join(w),
+            None => final_base_dir.to_path_buf(),
+        };
+
+        for rel in selected {
+            let src = resolved_staging_dir.join(rel);
+            if !src.exists() {
+                continue;
+            }
+            let dst = dst_base.join(rel);
+            if let Some(moved) = move_single_file_with_policy(&src, &dst, policy)?
+                && first_moved.is_none()
+            {
+                first_moved = Some(moved);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(staging_root);
+        prune_empty_temp_dir(staging_root);
+
+        let final_path = if let Some(w) = &wrapper_rel {
+            Some(final_base_dir.join(w))
+        } else {
+            first_moved
+        };
+
+        return Ok(BtMoveOutcome {
+            final_path,
+            remount_dir: final_base_dir.to_path_buf(),
+            can_remount: false,
+        });
+    }
+
+    // Case 2: Full BT download — move all top-level entries from staging_root into final_base_dir.
+    let mut entries = Vec::new();
+    if staging_root.exists() {
+        for entry in std::fs::read_dir(staging_root)? {
+            let entry = entry?;
+            entries.push(entry.path());
+        }
+    }
+
+    let is_wrapped = wrapper_rel.is_some();
+    let mut final_path: Option<PathBuf> = None;
+    let mut remount_dir = if let Some(w) = &wrapper_rel {
+        final_base_dir.join(w)
+    } else {
+        final_base_dir.to_path_buf()
+    };
+    let mut can_remount = !entries.is_empty();
+
+    for src in entries {
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = final_base_dir.join(name);
+
+        if src.is_dir() {
+            if !dst.exists() {
+                rename_or_fallback(&src, &dst)?;
+                if final_path.is_none() {
+                    final_path = Some(dst.clone());
+                }
+                if is_wrapped {
+                    remount_dir = dst;
+                }
+            } else {
+                match policy {
+                    FileConflictPolicy::Overwrite => {
+                        if dst.is_file() {
+                            std::fs::remove_file(&dst)?;
+                            rename_or_fallback(&src, &dst)?;
+                        } else {
+                            move_dir_contents_with_policy(&src, &dst, FileConflictPolicy::Overwrite)?;
+                        }
+                        if final_path.is_none() {
+                            final_path = Some(dst.clone());
+                        }
+                        if is_wrapped {
+                            remount_dir = dst;
+                        }
+                    }
+                    FileConflictPolicy::AutoRename => {
+                        let unique = pick_unique_path(&dst);
+                        rename_or_fallback(&src, &unique)?;
+                        if final_path.is_none() {
+                            final_path = Some(unique.clone());
+                        }
+                        if is_wrapped {
+                            remount_dir = unique;
+                        } else {
+                            // Top-level folder inside torrent metadata was renamed; cannot seed at old name
+                            can_remount = false;
+                        }
+                    }
+                    FileConflictPolicy::Skip => {
+                        if dst.is_dir() {
+                            move_dir_contents_with_policy(&src, &dst, FileConflictPolicy::Skip)?;
+                        }
+                        if final_path.is_none() {
+                            final_path = Some(dst);
+                        }
+                        can_remount = false;
+                    }
+                }
+            }
+        } else {
+            // Top-level file (single-file torrent or loose file)
+            if !dst.exists() {
+                rename_or_fallback(&src, &dst)?;
+                if final_path.is_none() {
+                    final_path = Some(dst);
+                }
+            } else {
+                match policy {
+                    FileConflictPolicy::Overwrite => {
+                        if dst.is_dir() {
+                            std::fs::remove_dir_all(&dst)?;
+                        } else {
+                            std::fs::remove_file(&dst)?;
+                        }
+                        rename_or_fallback(&src, &dst)?;
+                        if final_path.is_none() {
+                            final_path = Some(dst);
+                        }
+                    }
+                    FileConflictPolicy::AutoRename => {
+                        let unique = pick_unique_path(&dst);
+                        rename_or_fallback(&src, &unique)?;
+                        if final_path.is_none() {
+                            final_path = Some(unique);
+                        }
+                        can_remount = false;
+                    }
+                    FileConflictPolicy::Skip => {
+                        if final_path.is_none() {
+                            final_path = Some(dst);
+                        }
+                        can_remount = false;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(staging_root);
+    prune_empty_temp_dir(staging_root);
+
+    Ok(BtMoveOutcome {
+        final_path,
+        remount_dir,
+        can_remount,
+    })
+}
+
+fn move_single_file_with_policy(
+    src: &Path,
+    dst: &Path,
+    policy: FileConflictPolicy,
+) -> io::Result<Option<PathBuf>> {
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    if !dst.exists() {
+        rename_or_fallback(src, dst)?;
+        return Ok(Some(dst.to_path_buf()));
+    }
+    match policy {
+        FileConflictPolicy::Overwrite => {
+            if dst.is_dir() {
+                std::fs::remove_dir_all(dst)?;
+            } else {
+                std::fs::remove_file(dst)?;
+            }
+            rename_or_fallback(src, dst)?;
+            Ok(Some(dst.to_path_buf()))
+        }
+        FileConflictPolicy::AutoRename => {
+            let unique = pick_unique_path(dst);
+            rename_or_fallback(src, &unique)?;
+            Ok(Some(unique))
+        }
+        FileConflictPolicy::Skip => Ok(Some(dst.to_path_buf())),
+    }
+}
+
+fn move_dir_contents_with_policy(
+    src_dir: &Path,
+    dst_dir: &Path,
+    policy: FileConflictPolicy,
+) -> io::Result<()> {
+    std::fs::create_dir_all(dst_dir)?;
+    for entry in std::fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst_dir.join(entry.file_name());
+        if src_path.is_dir() {
+            if !dst_path.exists() {
+                rename_or_fallback(&src_path, &dst_path)?;
+            } else if dst_path.is_dir() {
+                move_dir_contents_with_policy(&src_path, &dst_path, policy)?;
+                let _ = std::fs::remove_dir(&src_path);
+            } else if policy == FileConflictPolicy::Overwrite {
+                std::fs::remove_file(&dst_path)?;
+                rename_or_fallback(&src_path, &dst_path)?;
+            }
+        } else {
+            let _ = move_single_file_with_policy(&src_path, &dst_path, policy)?;
+        }
+    }
+    let _ = std::fs::remove_dir(src_dir);
+    Ok(())
+}
+
+fn rename_or_fallback(src: &Path, dst: &Path) -> io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(rename_err) => {
+            // Cross-device fallback for files only; re-raise lock/sharing errors directly
+            if src.is_file() {
+                let raw = rename_err.raw_os_error();
+                // Windows ERROR_NOT_SAME_DEVICE (17) / Unix EXDEV (18)
+                if raw == Some(17) || raw == Some(18) {
+                    std::fs::copy(src, dst)?;
+                    let _ = std::fs::remove_file(src);
+                    return Ok(());
+                }
+            }
+            Err(rename_err)
+        }
+    }
+}
+
+fn pick_unique_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+    for idx in 1u32..=9999 {
+        let name = if ext.is_empty() {
+            format!("{stem}({idx})")
+        } else {
+            format!("{stem}({idx}).{ext}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}_new"))
 }
 
 #[cfg(windows)]
@@ -295,5 +673,67 @@ mod tests {
             "872e4e50ce9990d8b041330c47c9ddd11bec6b503ae9386a99da8584e9bb12c4"
         );
         let _ = std::fs::remove_file(&final_p);
+    }
+
+    #[test]
+    fn bt_staging_move_overwrite_dir_and_partial_cleanup() {
+        let base = std::env::temp_dir().join("windm_bt_staging_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let tmp_root = base.join(TEMP_DIR_NAME);
+
+        // 1. Overwrite existing directory merges/overwrites conflicting files without deleting unrelated files
+        let existing_dir = base.join("Album");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        std::fs::write(existing_dir.join("01.mp3"), b"old").unwrap();
+        std::fs::write(existing_dir.join("keep.txt"), b"unrelated").unwrap();
+
+        let staging1 = tmp_root.join("task_1");
+        let staged_album = staging1.join("Album");
+        std::fs::create_dir_all(&staged_album).unwrap();
+        std::fs::write(staged_album.join("01.mp3"), b"new_data").unwrap();
+        std::fs::write(staged_album.join("02.mp3"), b"track2").unwrap();
+
+        let out1 = move_bt_staging_to_final(
+            &staging1,
+            &staging1,
+            &base,
+            None,
+            FileConflictPolicy::Overwrite,
+        )
+        .unwrap();
+        assert!(out1.can_remount);
+        assert_eq!(out1.remount_dir, base);
+        assert_eq!(std::fs::read(existing_dir.join("01.mp3")).unwrap(), b"new_data");
+        assert_eq!(std::fs::read(existing_dir.join("02.mp3")).unwrap(), b"track2");
+        assert_eq!(std::fs::read(existing_dir.join("keep.txt")).unwrap(), b"unrelated");
+        assert!(!staging1.exists());
+        assert!(!tmp_root.exists());
+
+        // 2. Partial download moves only selected files and deletes unselected placeholders
+        let staging2 = tmp_root.join("task_2");
+        let wrapped = staging2.join("Bundle");
+        std::fs::create_dir_all(&wrapped).unwrap();
+        std::fs::write(wrapped.join("wanted.mkv"), b"video").unwrap();
+        std::fs::write(wrapped.join("unwanted.nfo"), b"junk").unwrap();
+
+        let selected = vec!["wanted.mkv".to_string()];
+        let out2 = move_bt_staging_to_final(
+            &staging2,
+            &wrapped,
+            &base,
+            Some(&selected),
+            FileConflictPolicy::Overwrite,
+        )
+        .unwrap();
+        assert!(!out2.can_remount);
+        assert_eq!(
+            std::fs::read(base.join("Bundle").join("wanted.mkv")).unwrap(),
+            b"video"
+        );
+        assert!(!base.join("Bundle").join("unwanted.nfo").exists());
+        assert!(!staging2.exists());
+        assert!(!tmp_root.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

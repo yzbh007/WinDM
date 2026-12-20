@@ -69,6 +69,7 @@ pub struct NewTaskModalState {
     pub torrent_file_size: u64,
     pub torrent_preview: Option<TorrentPreview>,
     pub torrent_error: Option<String>,
+    pub submit_error: Option<String>,
     pub batch: BatchSpec,
     pub num_from_text: String,
     pub num_to_text: String,
@@ -94,6 +95,7 @@ impl NewTaskModalState {
             torrent_file_size: 0,
             torrent_preview: None,
             torrent_error: None,
+            submit_error: None,
             num_from_text: batch.num_from.to_string(),
             num_to_text: batch.num_to.to_string(),
             num_width_text: batch.num_width.to_string(),
@@ -152,6 +154,7 @@ impl NewTaskModalState {
         self.torrent_file_size = 0;
         self.torrent_preview = None;
         self.torrent_error = None;
+        self.submit_error = None;
     }
 
     pub fn refresh_disk_info(&mut self) {
@@ -160,6 +163,7 @@ impl NewTaskModalState {
 
     pub fn reset_single_probe(&mut self) {
         self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
+        self.submit_error = None;
         self.single_probe = ProbeSlot {
             seq: self.next_probe_seq,
             ..ProbeSlot::default()
@@ -168,6 +172,7 @@ impl NewTaskModalState {
 
     pub fn reset_batch_probe(&mut self) {
         self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
+        self.submit_error = None;
         self.batch_probe = ProbeSlot {
             seq: self.next_probe_seq,
             ..ProbeSlot::default()

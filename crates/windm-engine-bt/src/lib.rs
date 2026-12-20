@@ -19,6 +19,8 @@ pub enum BtEngineError {
     SessionInit(String),
     #[error("Failed to add torrent/magnet task: {0}")]
     AddTorrent(String),
+    #[error("Duplicate torrent: already active in another task")]
+    DuplicateTorrent,
     #[error("Torrent operation failed: {0}")]
     Operation(String),
 }
@@ -142,6 +144,7 @@ pub fn parse_magnet_uri_summary(uri: &str) -> Result<MagnetUriSummary, BtEngineE
 
 #[derive(Debug, Clone)]
 pub struct BtTaskSnapshot {
+    pub info_hash: String,
     pub name: Option<String>,
     pub output_dir: Option<String>,
     pub total_bytes: u64,
@@ -165,6 +168,7 @@ pub struct BtManager {
     api: Api,
     handles: RwLock<HashMap<String, Arc<ManagedTorrent>>>,
     output_dirs: RwLock<HashMap<String, PathBuf>>,
+    torrent_bytes: RwLock<HashMap<String, Vec<u8>>>,
 }
 
 impl BtManager {
@@ -184,6 +188,7 @@ impl BtManager {
             api,
             handles: RwLock::new(HashMap::new()),
             output_dirs: RwLock::new(HashMap::new()),
+            torrent_bytes: RwLock::new(HashMap::new()),
         })
     }
 
@@ -209,12 +214,55 @@ impl BtManager {
             .unwrap_or_default()
     }
 
+    pub fn output_dir(&self, task_id: &str) -> Option<PathBuf> {
+        self.output_dirs
+            .read()
+            .ok()
+            .and_then(|m| m.get(task_id).cloned())
+    }
+
+    pub fn cached_torrent_bytes(&self, task_id: &str) -> Option<Vec<u8>> {
+        self.torrent_bytes
+            .read()
+            .ok()
+            .and_then(|m| m.get(task_id).cloned())
+    }
+
+    fn is_handle_owned_by_other(&self, task_id: &str, torrent_id: usize) -> bool {
+        self.handles
+            .read()
+            .map(|m| m.iter().any(|(tid, h)| tid != task_id && h.id() == torrent_id))
+            .unwrap_or(false)
+    }
+
+    fn is_info_hash_owned_by_other(&self, task_id: &str, info_hash: &str) -> bool {
+        let target = info_hash.trim();
+        if target.is_empty() {
+            return false;
+        }
+        self.handles
+            .read()
+            .map(|m| {
+                m.iter().any(|(tid, h)| {
+                    tid != task_id && h.info_hash().as_string().eq_ignore_ascii_case(target)
+                })
+            })
+            .unwrap_or(false)
+    }
+
     /// Probe a magnet link via DHT/trackers (`list_only`) to fetch full metadata & file list.
     pub async fn probe_magnet_metadata(
         &self,
         magnet_uri: &str,
         timeout: std::time::Duration,
     ) -> Result<TorrentPreview, BtEngineError> {
+        if let Ok(summary) = parse_magnet_uri_summary(magnet_uri)
+            && !summary.info_hash.is_empty()
+            && self.is_info_hash_owned_by_other("", &summary.info_hash)
+        {
+            return Err(BtEngineError::DuplicateTorrent);
+        }
+
         let probe_opts = AddTorrentOptions {
             list_only: true,
             ..Default::default()
@@ -273,11 +321,29 @@ impl BtManager {
     ) -> Result<(), BtEngineError> {
         let existing = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
         if let Some(handle) = existing {
-            self.session
-                .unpause(&handle)
-                .await
-                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+            if let Err(e) = self.session.unpause(&handle).await {
+                let msg = e.to_string();
+                if !msg.to_ascii_lowercase().contains("already live") {
+                    return Err(BtEngineError::Operation(msg));
+                }
+            }
             return Ok(());
+        }
+
+        // Check info_hash BEFORE calling session.add_torrent(list_only) so we never poke
+        // an already-managed torrent inside librqbit's Session (avoids broken "None" state).
+        if Path::new(source).is_file() {
+            if let Ok(bytes) = std::fs::read(source)
+                && let Ok(preview) = parse_torrent_bytes(&bytes)
+                && self.is_info_hash_owned_by_other(task_id, &preview.info_hash)
+            {
+                return Err(BtEngineError::DuplicateTorrent);
+            }
+        } else if source.trim().to_ascii_lowercase().starts_with("magnet:?")
+            && let Ok(summary) = parse_magnet_uri_summary(source.trim())
+            && self.is_info_hash_owned_by_other(task_id, &summary.info_hash)
+        {
+            return Err(BtEngineError::DuplicateTorrent);
         }
 
         let _ = std::fs::create_dir_all(&output_dir);
@@ -299,18 +365,22 @@ impl BtManager {
             .await
             .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
 
-        let (resolved_dir, handle) = match probe_resp {
+        let (resolved_dir, handle, cached_bytes) = match probe_resp {
             AddTorrentResponse::AlreadyManaged(_, h) => {
+                if self.is_handle_owned_by_other(task_id, h.id()) {
+                    return Err(BtEngineError::DuplicateTorrent);
+                }
                 if let Some(indices) = only_files {
                     let set: HashSet<usize> = indices.into_iter().collect();
                     let _ = self.session.update_only_files(&h, &set).await;
                 }
-                (output_dir.clone(), h)
+                (output_dir.clone(), h, None)
             }
-            AddTorrentResponse::Added(_, h) => (output_dir.clone(), h),
+            AddTorrentResponse::Added(_, h) => (output_dir.clone(), h, None),
             AddTorrentResponse::ListOnly(meta) => {
                 let resolved_dir = resolve_bt_output_dir(&output_dir, &meta.info);
                 let _ = std::fs::create_dir_all(&resolved_dir);
+                let raw_bytes = meta.torrent_bytes.to_vec();
                 let final_opts = AddTorrentOptions {
                     output_folder: Some(resolved_dir.to_string_lossy().into_owned()),
                     overwrite: true,
@@ -330,6 +400,9 @@ impl BtManager {
                 let h = match resp {
                     AddTorrentResponse::Added(_, h) => h,
                     AddTorrentResponse::AlreadyManaged(_, h) => {
+                        if self.is_handle_owned_by_other(task_id, h.id()) {
+                            return Err(BtEngineError::DuplicateTorrent);
+                        }
                         if let Some(indices) = only_files {
                             let set: HashSet<usize> = indices.into_iter().collect();
                             let _ = self.session.update_only_files(&h, &set).await;
@@ -340,7 +413,7 @@ impl BtManager {
                         return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
                     }
                 };
-                (resolved_dir, h)
+                (resolved_dir, h, Some(raw_bytes))
             }
         };
 
@@ -349,6 +422,63 @@ impl BtManager {
         }
         if let Ok(mut dirs) = self.output_dirs.write() {
             dirs.insert(task_id.to_string(), resolved_dir);
+        }
+        if let Some(bytes) = cached_bytes
+            && let Ok(mut tb) = self.torrent_bytes.write()
+        {
+            tb.insert(task_id.to_string(), bytes);
+        }
+        Ok(())
+    }
+
+    /// Remount a completed torrent at its final destination directory to continue seeding.
+    pub async fn remount_for_seeding(
+        &self,
+        task_id: &str,
+        torrent_bytes: Option<Vec<u8>>,
+        source_fallback: &str,
+        final_output_dir: PathBuf,
+    ) -> Result<(), BtEngineError> {
+        let _ = std::fs::create_dir_all(&final_output_dir);
+        let add_torrent = if let Some(bytes) = torrent_bytes.clone() {
+            AddTorrent::TorrentFileBytes(bytes.into())
+        } else if Path::new(source_fallback).is_file() {
+            AddTorrent::from_local_filename(source_fallback)
+                .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
+        } else {
+            AddTorrent::from_url(source_fallback)
+        };
+
+        let opts = AddTorrentOptions {
+            output_folder: Some(final_output_dir.to_string_lossy().into_owned()),
+            overwrite: true,
+            paused: false,
+            ..Default::default()
+        };
+
+        let resp = self
+            .session
+            .add_torrent(add_torrent, Some(opts))
+            .await
+            .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+
+        let handle = match resp {
+            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+            AddTorrentResponse::ListOnly(_) => {
+                return Err(BtEngineError::AddTorrent("unexpected ListOnly response on remount".into()));
+            }
+        };
+
+        if let Ok(mut map) = self.handles.write() {
+            map.insert(task_id.to_string(), handle);
+        }
+        if let Ok(mut dirs) = self.output_dirs.write() {
+            dirs.insert(task_id.to_string(), final_output_dir);
+        }
+        if let Some(bytes) = torrent_bytes
+            && let Ok(mut tb) = self.torrent_bytes.write()
+        {
+            tb.insert(task_id.to_string(), bytes);
         }
         Ok(())
     }
@@ -386,6 +516,9 @@ impl BtManager {
         let handle = self.handles.write().ok().and_then(|mut m| m.remove(task_id));
         if let Ok(mut dirs) = self.output_dirs.write() {
             dirs.remove(task_id);
+        }
+        if let Ok(mut tb) = self.torrent_bytes.write() {
+            tb.remove(task_id);
         }
         if let Some(h) = handle {
             let _ = self.session.delete(h.id().into(), delete_files).await;
@@ -527,6 +660,7 @@ impl BtManager {
             .and_then(|m| m.get(task_id).map(|p| p.to_string_lossy().into_owned()));
 
         Some(BtTaskSnapshot {
+            info_hash: handle.info_hash().as_string(),
             name: handle.name(),
             output_dir,
             total_bytes: stats.total_bytes,

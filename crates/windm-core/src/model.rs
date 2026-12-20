@@ -139,6 +139,8 @@ pub struct Task {
     pub bt_selected_files: Option<Vec<usize>>,
     #[serde(default)]
     pub torrent_cache_path: Option<String>,
+    #[serde(default)]
+    pub bt_info_hash: Option<String>,
     pub seeding: bool,
     pub share_ratio: f64,
     pub error_msg: String,
@@ -184,6 +186,7 @@ impl Default for Task {
             missing_files: Vec::new(),
             bt_selected_files: None,
             torrent_cache_path: None,
+            bt_info_hash: None,
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),
@@ -193,6 +196,44 @@ impl Default for Task {
             connections: Vec::new(),
         }
     }
+}
+
+pub const TEMP_DIR_NAME: &str = ".windm_tmp";
+
+pub fn sanitize_temp_key(id: &str) -> String {
+    let cleaned: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "task".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn temp_part_path_for(final_path: &str, task_id: &str) -> String {
+    use std::path::Path;
+
+    let p = Path::new(final_path);
+    let parent = p.parent().unwrap_or_else(|| Path::new(""));
+    let file_name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let key = sanitize_temp_key(task_id);
+    parent
+        .join(TEMP_DIR_NAME)
+        .join(format!("{key}_{file_name}.part"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl Task {
@@ -212,7 +253,29 @@ impl Task {
     }
 
     pub fn part_path(&self) -> String {
-        format!("{}.part", self.path)
+        temp_part_path_for(&self.path, &self.id)
+    }
+
+    /// Base download directory (parent of `self.path`, or `fallback_dir` if unavailable).
+    pub fn base_download_dir(&self, fallback_dir: &str) -> std::path::PathBuf {
+        use std::path::{Path, PathBuf};
+
+        let p = Path::new(&self.path);
+        let fb = Path::new(fallback_dir);
+        if self.path.is_empty() || (!fallback_dir.is_empty() && p == fb) {
+            return PathBuf::from(fallback_dir);
+        }
+        p.parent()
+            .map(Path::to_path_buf)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| PathBuf::from(fallback_dir))
+    }
+
+    /// Isolated temporary staging directory for BT/Magnet downloads inside `<download_dir>/.windm_tmp/<task_id>`.
+    pub fn bt_staging_dir(&self, fallback_dir: &str) -> std::path::PathBuf {
+        self.base_download_dir(fallback_dir)
+            .join(TEMP_DIR_NAME)
+            .join(sanitize_temp_key(&self.id))
     }
 
     /// Normalize legacy `[Magnet]` suffix out of `task.path` and check actual disk presence.

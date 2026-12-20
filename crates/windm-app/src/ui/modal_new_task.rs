@@ -100,6 +100,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     if active_probe_failed_long {
         modal_h += px(16.0);
     }
+    if app.new_task_modal.submit_error.is_some() {
+        modal_h += px(42.0);
+    }
     if show_auth_section && app.new_task_modal.use_auth {
         modal_h += px(32.0);
     }
@@ -872,9 +875,36 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             });
 
             // Absorb any minor height difference above the bottom divider + button bar so both tabs stay flush
-            let rem_h = (ui.available_height() - px(42.0)).max(0.0);
+            let has_submit_error = app.new_task_modal.submit_error.is_some();
+            let footer_reserve = if has_submit_error { px(84.0) } else { px(42.0) };
+            let rem_h = (ui.available_height() - footer_reserve).max(0.0);
             if rem_h > 0.0 {
                 ui.add_space(rem_h);
+            }
+
+            if let Some(err_msg) = &app.new_task_modal.submit_error {
+                Frame::new()
+                    .fill(p.alpha(p.rose, 22))
+                    .stroke(Stroke::new(1.0, p.alpha(p.rose, 95)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(px_i8(10), px_i8(7)))
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w - px(22.0));
+                        ui.horizontal(|ui| {
+                            let (ico_r, _) = ui.allocate_exact_size(vec2(px(14.0), px(14.0)), Sense::hover());
+                            paint_icon(ui.painter(), ico_r, Icon::AlertTriangle, p.rose);
+                            ui.add_space(px(4.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(err_msg)
+                                        .size(font_size::small())
+                                        .color(p.rose),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                ui.add_space(px(6.0));
             }
 
             let (footer_sep_r, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
@@ -980,6 +1010,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     }
 
     if (download_now_requested || download_later_requested) && can_submit {
+        app.new_task_modal.submit_error = None;
         let start_immediately = download_now_requested;
         let save_dir = if app.new_task_modal.save_dir.trim().is_empty() {
             app.settings.download_dir.clone()
@@ -1026,13 +1057,38 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         }
                     }
                 }
+                if task.proto.is_p2p() && task.bt_info_hash.is_none() {
+                    task.bt_info_hash = extract_task_info_hash(&task);
+                }
+                if let Some(ref hash) = task.bt_info_hash {
+                    match check_duplicate_bt_task(
+                        &app.tasks,
+                        hash,
+                        app.settings.file_conflict_policy,
+                    ) {
+                        BtDuplicateCheck::BlockedActive => {
+                            app.new_task_modal.submit_error =
+                                Some(format!("{}: {}", t!("toast_duplicate_bt_task"), task.name));
+                            return;
+                        }
+                        BtDuplicateCheck::SkippedExisting => {
+                            app.new_task_modal.submit_error =
+                                Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                            return;
+                        }
+                        BtDuplicateCheck::Allow { stale_task_ids } => {
+                            app.runtime.release_bt_handles_sync(&stale_task_ids);
+                        }
+                    }
+                }
                 if !crate::runtime::resolve_task_file_conflict(
                     &mut task,
                     &app.tasks,
                     app.settings.file_conflict_policy,
                 ) {
-                    app.toasts
-                        .push(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                    app.new_task_modal.submit_error =
+                        Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                    return;
                 } else {
                     if !start_immediately {
                         task.status = TaskStatus::Paused;
@@ -1045,6 +1101,27 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 let Some(tp) = app.new_task_modal.torrent_preview.clone() else {
                     return;
                 };
+                if !tp.info_hash.is_empty() {
+                    match check_duplicate_bt_task(
+                        &app.tasks,
+                        &tp.info_hash,
+                        app.settings.file_conflict_policy,
+                    ) {
+                        BtDuplicateCheck::BlockedActive => {
+                            app.new_task_modal.submit_error =
+                                Some(format!("{}: {}", t!("toast_duplicate_bt_task"), tp.name));
+                            return;
+                        }
+                        BtDuplicateCheck::SkippedExisting => {
+                            app.new_task_modal.submit_error =
+                                Some(format!("{}: {}", t!("toast_skipped_existing"), tp.name));
+                            return;
+                        }
+                        BtDuplicateCheck::Allow { stale_task_ids } => {
+                            app.runtime.release_bt_handles_sync(&stale_task_ids);
+                        }
+                    }
+                }
                 let source_path = app
                     .new_task_modal
                     .torrent_file_path
@@ -1073,10 +1150,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                     .map(|u| normalize_download_url(&u))
                     .collect();
                 if urls.is_empty() {
-                    app.toasts.push(t!("toast_batch_no_match").as_ref());
+                    app.new_task_modal.submit_error = Some(t!("toast_batch_no_match").into_owned());
                     return;
                 }
                 let mut added_count = 0usize;
+                let mut last_skip_err: Option<String> = None;
                 for u in &urls {
                     let id = app.runtime.next_task_id();
                     let mut task = Task::new_queued_from_url(
@@ -1088,13 +1166,43 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         auth_user.clone(),
                         auth_pass.clone(),
                     );
+                    if task.proto.is_p2p() {
+                        task.bt_info_hash = extract_task_info_hash(&task);
+                        if let Some(ref hash) = task.bt_info_hash {
+                            match check_duplicate_bt_task(
+                                &app.tasks,
+                                hash,
+                                app.settings.file_conflict_policy,
+                            ) {
+                                BtDuplicateCheck::BlockedActive => {
+                                    last_skip_err = Some(format!(
+                                        "{}: {}",
+                                        t!("toast_duplicate_bt_task"),
+                                        task.name
+                                    ));
+                                    continue;
+                                }
+                                BtDuplicateCheck::SkippedExisting => {
+                                    last_skip_err = Some(format!(
+                                        "{}: {}",
+                                        t!("toast_skipped_existing"),
+                                        task.name
+                                    ));
+                                    continue;
+                                }
+                                BtDuplicateCheck::Allow { stale_task_ids } => {
+                                    app.runtime.release_bt_handles_sync(&stale_task_ids);
+                                }
+                            }
+                        }
+                    }
                     if !crate::runtime::resolve_task_file_conflict(
                         &mut task,
                         &app.tasks,
                         app.settings.file_conflict_policy,
                     ) {
-                        app.toasts
-                            .push(format!("{}: {}", t!("toast_skipped_existing"), task.name));
+                        last_skip_err =
+                            Some(format!("{}: {}", t!("toast_skipped_existing"), task.name));
                         continue;
                     }
                     if let UrlProbeState::Ready(UrlProbeResult::Direct {
@@ -1115,6 +1223,9 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 if added_count > 0 {
                     app.toasts
                         .push(format!("{} ({added_count})", t!("toast_batch_added")));
+                } else if let Some(err) = last_skip_err {
+                    app.new_task_modal.submit_error = Some(err);
+                    return;
                 }
             }
         }
@@ -1155,6 +1266,9 @@ fn apply_torrent_preview_to_task(
         .collect();
     task.path = format!("{dir}\\{safe_name}");
 
+    if !tp.info_hash.is_empty() {
+        task.bt_info_hash = Some(tp.info_hash.to_ascii_lowercase());
+    }
     if !tp.raw_bytes.is_empty()
         && let Ok(cached) = windm_storage::save_torrent_cache(&tp.info_hash, &tp.raw_bytes)
     {
@@ -1698,5 +1812,80 @@ fn is_valid_download_url(raw: &str) -> bool {
             }
         }
         None => false,
+    }
+}
+
+fn extract_task_info_hash(task: &Task) -> Option<String> {
+    if let Some(h) = &task.bt_info_hash
+        && !h.is_empty()
+    {
+        return Some(h.to_ascii_lowercase());
+    }
+    if let Some(cache) = &task.torrent_cache_path
+        && let Some(stem) = std::path::Path::new(cache).file_stem().and_then(|s| s.to_str())
+        && (stem.len() == 40 || stem.len() == 64)
+        && stem.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Some(stem.to_ascii_lowercase());
+    }
+    if task.url.trim().to_ascii_lowercase().starts_with("magnet:?")
+        && let Ok(summary) = parse_magnet_uri_summary(task.url.trim())
+        && !summary.info_hash.is_empty()
+    {
+        return Some(summary.info_hash.to_ascii_lowercase());
+    }
+    if std::path::Path::new(&task.url).is_file()
+        && let Ok(bytes) = std::fs::read(&task.url)
+        && let Ok(preview) = windm_engine_bt::parse_torrent_bytes(&bytes)
+        && !preview.info_hash.is_empty()
+    {
+        return Some(preview.info_hash.to_ascii_lowercase());
+    }
+    None
+}
+
+enum BtDuplicateCheck {
+    Allow { stale_task_ids: Vec<String> },
+    BlockedActive,
+    SkippedExisting,
+}
+
+fn check_duplicate_bt_task(
+    tasks: &[Task],
+    candidate_hash: &str,
+    policy: windm_core::FileConflictPolicy,
+) -> BtDuplicateCheck {
+    let target = candidate_hash.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return BtDuplicateCheck::Allow {
+            stale_task_ids: Vec::new(),
+        };
+    }
+    let mut stale_task_ids = Vec::new();
+    let mut skipped_existing = false;
+
+    for t in tasks {
+        if !t.proto.is_p2p() {
+            continue;
+        }
+        if extract_task_info_hash(t).as_deref() != Some(target.as_str()) {
+            continue;
+        }
+        // Unfinished or actively seeding torrents cannot share a second librqbit handle
+        if t.status != TaskStatus::Completed || t.seeding {
+            return BtDuplicateCheck::BlockedActive;
+        }
+        // Completed and not seeding: honor FileConflictPolicy when files are still on disk
+        if !t.file_missing && policy == windm_core::FileConflictPolicy::Skip {
+            skipped_existing = true;
+        } else {
+            stale_task_ids.push(t.id.clone());
+        }
+    }
+
+    if skipped_existing {
+        BtDuplicateCheck::SkippedExisting
+    } else {
+        BtDuplicateCheck::Allow { stale_task_ids }
     }
 }

@@ -1121,8 +1121,8 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
         RowAction::RemoveIncomplete(id) => {
             if let Some(pos) = app.tasks.iter().position(|t| t.id == id) {
                 let removed = app.tasks.remove(pos);
-                let part_path = removed.part_path();
-                app.runtime.cancel_and_cleanup(&id, part_path);
+                app.runtime
+                    .cancel_and_cleanup(&removed, &app.settings.download_dir);
                 if app.selected_task_id.as_deref() == Some(id.as_str()) {
                     app.selected_task_id = app.tasks.first().map(|t| t.id.clone());
                 }

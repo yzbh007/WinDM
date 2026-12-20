@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use tokio::sync::watch;
 use windm_core::{
     AppSettings, BucketState, FileConflictPolicy, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
+    temp_part_path_for,
 };
 use windm_engine_bt::{BtManager, BtTaskSnapshot, TorrentPreview, parse_torrent_bytes};
 use windm_engine_ftp::{
@@ -15,7 +16,10 @@ use windm_engine_http::{
     fetch_http_bytes, probe_http_url, test_proxy_connectivity,
 };
 use windm_platform::{lookup_country_code, play_completion_chime};
-use windm_storage::{StorageDb, compute_sha256_file, default_db_path, remove_file_if_exists};
+use windm_storage::{
+    StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, move_bt_staging_to_final,
+    prune_empty_temp_dir, remove_file_if_exists,
+};
 
 struct RunningTaskControl {
     pause_tx: watch::Sender<bool>,
@@ -46,6 +50,12 @@ enum RuntimeEvent {
         task_id: String,
         snapshot: BtTaskSnapshot,
     },
+    BtFinalized {
+        task_id: String,
+        final_path: Option<String>,
+        seeding: bool,
+        error: Option<String>,
+    },
     DhtNodes(u32),
     Completed {
         task_id: String,
@@ -75,6 +85,7 @@ pub struct EngineRuntime {
     rate_limiter: Arc<RateLimiter>,
     running: HashMap<String, RunningTaskControl>,
     pending_elapsed: HashMap<String, u64>,
+    bt_finalizing: HashSet<String>,
     bt_manager: Arc<tokio::sync::OnceCell<Arc<BtManager>>>,
     bt_poller_started: Arc<std::sync::atomic::AtomicBool>,
     event_tx: mpsc::Sender<RuntimeEvent>,
@@ -110,6 +121,7 @@ impl EngineRuntime {
             rate_limiter: Arc::new(RateLimiter::new(0)),
             running: HashMap::new(),
             pending_elapsed: HashMap::new(),
+            bt_finalizing: HashSet::new(),
             bt_manager: Arc::new(tokio::sync::OnceCell::new()),
             bt_poller_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             event_tx,
@@ -229,13 +241,21 @@ impl EngineRuntime {
         });
     }
 
-    pub fn cancel_and_cleanup(&mut self, task_id: &str, part_path: String) {
+    pub fn cancel_and_cleanup(&mut self, task: &Task, download_dir: &str) {
+        let task_id = task.id.as_str();
         self.pending_elapsed.remove(task_id);
+        self.bt_finalizing.remove(task_id);
         if let Some(ctrl) = self.running.remove(task_id) {
             let _ = ctrl.cancel_tx.send(true);
         }
         let bt_cell = Arc::clone(&self.bt_manager);
         let tid = task_id.to_string();
+        let part_path = PathBuf::from(task.part_path());
+        let bt_staging = if task.proto.is_p2p() {
+            Some(task.bt_staging_dir(download_dir))
+        } else {
+            None
+        };
         self.rt.spawn(async move {
             if let Some(bt) = bt_cell.get()
                 && bt.has_task(&tid)
@@ -244,7 +264,21 @@ impl EngineRuntime {
             }
             // Brief grace wait so worker releases file handle on Windows before unlink
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            remove_file_if_exists(PathBuf::from(part_path)).await;
+            remove_file_if_exists(part_path.clone()).await;
+            if let Some(staging) = bt_staging {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if staging.exists() {
+                        let _ = std::fs::remove_dir_all(&staging);
+                    }
+                    prune_empty_temp_dir(&staging);
+                })
+                .await;
+            } else {
+                let _ = tokio::task::spawn_blocking(move || {
+                    prune_empty_temp_dir(&part_path);
+                })
+                .await;
+            }
         });
     }
 
@@ -258,33 +292,23 @@ impl EngineRuntime {
         });
     }
 
-    pub fn cleanup_unselected_bt_files(
-        &self,
-        task_id: String,
-        output_dir: String,
-        unselected_files: Vec<String>,
-        download_root: String,
-    ) {
-        if unselected_files.is_empty() {
+    /// Synchronously detach completed/non-seeding BT handles (without deleting files) so a fresh
+    /// re-download of the same `info_hash` under `Overwrite`/`AutoRename` never collides in librqbit.
+    pub fn release_bt_handles_sync(&self, task_ids: &[String]) {
+        let Some(bt) = self.bt_manager.get().cloned() else {
+            return;
+        };
+        let ids: Vec<String> = task_ids
+            .iter()
+            .filter(|id| bt.has_task(id))
+            .cloned()
+            .collect();
+        if ids.is_empty() {
             return;
         }
-        let bt_cell = Arc::clone(&self.bt_manager);
-        self.rt.spawn(async move {
-            // Release librqbit's open file handles (keep downloaded files) so Windows allows deleting placeholders
-            if let Some(bt) = bt_cell.get()
-                && bt.has_task(&task_id)
-            {
-                let _ = bt.remove(&task_id, false).await;
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            }
-            let base = PathBuf::from(&output_dir);
-            let root = PathBuf::from(&download_root);
-            for rel in &unselected_files {
-                let p = base.join(rel);
-                remove_file_if_exists(p.clone()).await;
-                if let Some(parent) = p.parent() {
-                    prune_empty_parents(parent.to_path_buf(), &root).await;
-                }
+        self.rt.block_on(async move {
+            for id in ids {
+                let _ = bt.remove(&id, false).await;
             }
         });
     }
@@ -328,7 +352,6 @@ impl EngineRuntime {
         self.rt.spawn(async move {
             for p in paths {
                 remove_file_if_exists(PathBuf::from(&p)).await;
-                remove_file_if_exists(PathBuf::from(format!("{p}.part"))).await;
             }
         });
     }
@@ -628,11 +651,7 @@ impl EngineRuntime {
         let poller_started = Arc::clone(&self.bt_poller_started);
         let tx = self.event_tx.clone();
         let default_dir = PathBuf::from(&settings.download_dir);
-        let output_dir = Path::new(&task.path)
-            .parent()
-            .map(Path::to_path_buf)
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| default_dir.clone());
+        let staging_dir = task.bt_staging_dir(&settings.download_dir);
         let task_id = task.id.clone();
         let source = task
             .torrent_cache_path
@@ -643,6 +662,7 @@ impl EngineRuntime {
         let only_files = task.bt_selected_files.clone();
 
         self.rt.spawn(async move {
+            let _ = ensure_temp_dir(&staging_dir);
             let bt_res = bt_cell
                 .get_or_try_init(|| async {
                     let mgr = BtManager::new(default_dir).await?;
@@ -679,7 +699,7 @@ impl EngineRuntime {
                 });
             }
 
-            if let Err(e) = bt.start_or_resume(&task_id, &source, output_dir, only_files).await {
+            if let Err(e) = bt.start_or_resume(&task_id, &source, staging_dir, only_files).await {
                 let _ = tx.send(RuntimeEvent::Failed {
                     task_id,
                     error: e.to_string(),
@@ -770,29 +790,37 @@ impl EngineRuntime {
                 }
                 RuntimeEvent::BtSnapshot { task_id, snapshot } => {
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        if matches!(t.status, TaskStatus::Failed | TaskStatus::Paused) {
+                            continue;
+                        }
+                        if t.bt_info_hash.is_none() && !snapshot.info_hash.is_empty() {
+                            t.bt_info_hash = Some(snapshot.info_hash.to_ascii_lowercase());
+                        }
                         if let Some(real_name) = snapshot.name
                             && !real_name.is_empty()
                         {
-                            let clean_real = windm_core::strip_magnet_suffix(&real_name);
-                            if let Some(out_dir) = &snapshot.output_dir {
-                                if snapshot.files.len() > 1 {
-                                    t.path = out_dir.clone();
-                                } else {
-                                    t.path = Path::new(out_dir).join(&clean_real).to_string_lossy().into_owned();
-                                }
-                            } else if let Some(parent) = Path::new(&t.path).parent()
-                                && !parent.as_os_str().is_empty()
-                            {
-                                t.path = parent.join(&clean_real).to_string_lossy().into_owned();
+                            if t.status != TaskStatus::Completed {
+                                let clean_real = windm_core::strip_magnet_suffix(&real_name);
+                                let final_base = t.base_download_dir(&settings.download_dir);
+                                t.path = final_base.join(&clean_real).to_string_lossy().into_owned();
                             }
                             t.name = real_name;
                         }
                         if let Some(err) = snapshot.error {
+                            if t.status == TaskStatus::Completed {
+                                // Never downgrade a completed file back to Failed on a seeding error
+                                t.seeding = false;
+                                t.up_speed = 0.0;
+                                toasts.push(format!("{}: {err}", t.name));
+                                need_save = true;
+                                continue;
+                            }
                             let delta = self.take_elapsed_ms(&task_id);
                             Self::apply_elapsed_ms(t, delta);
                             t.status = TaskStatus::Failed;
                             t.down_speed = 0.0;
                             t.up_speed = 0.0;
+                            t.seeding = false;
                             t.error_msg = err;
                             need_reconcile = true;
                             need_save = true;
@@ -832,43 +860,152 @@ impl EngineRuntime {
                         }
                         t.connections = snapshot.connections;
 
-                        if snapshot.finished && t.status != TaskStatus::Completed {
-                            let delta = self.take_elapsed_ms(&task_id);
-                            Self::apply_elapsed_ms(t, delta);
+                        if snapshot.finished
+                            && t.status != TaskStatus::Completed
+                            && !self.bt_finalizing.contains(&task_id)
+                        {
+                            self.bt_finalizing.insert(task_id.clone());
+                            let final_base_dir = t.base_download_dir(&settings.download_dir);
+                            let staging_root = t.bt_staging_dir(&settings.download_dir);
+                            let source_fallback = t
+                                .torrent_cache_path
+                                .as_deref()
+                                .filter(|p| Path::new(p).is_file())
+                                .unwrap_or(&t.url)
+                                .to_string();
+                            let has_unselected = t.files.iter().any(|f| !f.checked);
+                            let selected_rel_files = if has_unselected {
+                                Some(
+                                    t.files
+                                        .iter()
+                                        .filter(|f| f.checked)
+                                        .map(|f| f.name.clone())
+                                        .collect::<Vec<_>>(),
+                                )
+                            } else {
+                                None
+                            };
+                            let policy = settings.file_conflict_policy;
+                            let bt_cell = Arc::clone(&self.bt_manager);
+                            let tx = self.event_tx.clone();
+                            let tid = task_id.clone();
+
+                            self.rt.spawn(async move {
+                                let (cached_bytes, resolved_staging_dir) = if let Some(bt) = bt_cell.get() {
+                                    let bytes = bt.cached_torrent_bytes(&tid);
+                                    let out = bt.output_dir(&tid).unwrap_or_else(|| staging_root.clone());
+                                    if bt.has_task(&tid) {
+                                        let _ = bt.remove(&tid, false).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                    }
+                                    (bytes, out)
+                                } else {
+                                    (None, staging_root.clone())
+                                };
+
+                                let move_res = tokio::task::spawn_blocking(move || {
+                                    move_bt_staging_to_final(
+                                        &staging_root,
+                                        &resolved_staging_dir,
+                                        &final_base_dir,
+                                        selected_rel_files.as_deref(),
+                                        policy,
+                                    )
+                                })
+                                .await
+                                .map_err(std::io::Error::other)
+                                .and_then(|r| r);
+
+                                match move_res {
+                                    Ok(outcome) => {
+                                        let mut seeding = false;
+                                        if outcome.can_remount
+                                            && let Some(bt) = bt_cell.get()
+                                        {
+                                            match bt
+                                                .remount_for_seeding(
+                                                    &tid,
+                                                    cached_bytes,
+                                                    &source_fallback,
+                                                    outcome.remount_dir,
+                                                )
+                                                .await
+                                            {
+                                                Ok(()) => seeding = true,
+                                                Err(e) => {
+                                                    let _ = tx.send(RuntimeEvent::Toast(format!(
+                                                        "{}: {e}",
+                                                        rust_i18n::t!("toast_seed_stopped")
+                                                    )));
+                                                }
+                                            }
+                                        }
+                                        let _ = tx.send(RuntimeEvent::BtFinalized {
+                                            task_id: tid,
+                                            final_path: outcome
+                                                .final_path
+                                                .map(|p| p.to_string_lossy().into_owned()),
+                                            seeding,
+                                            error: None,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(RuntimeEvent::BtFinalized {
+                                            task_id: tid,
+                                            final_path: None,
+                                            seeding: false,
+                                            error: Some(e.to_string()),
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                RuntimeEvent::BtFinalized {
+                    task_id,
+                    final_path,
+                    seeding,
+                    error,
+                } => {
+                    self.bt_finalizing.remove(&task_id);
+                    let delta = self.take_elapsed_ms(&task_id);
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        Self::apply_elapsed_ms(t, delta);
+                        if let Some(err) = error {
+                            t.status = TaskStatus::Failed;
+                            t.down_speed = 0.0;
+                            t.up_speed = 0.0;
+                            t.seeding = false;
+                            let lower = err.to_ascii_lowercase();
+                            let is_locked = lower.contains("os error 32")
+                                || lower.contains("os error 5")
+                                || lower.contains("sharing violation")
+                                || lower.contains("permission denied")
+                                || lower.contains("being used by another process");
+                            t.error_msg = if is_locked {
+                                rust_i18n::t!("err_target_file_locked").into_owned()
+                            } else {
+                                err
+                            };
+                        } else {
+                            if let Some(fp) = final_path {
+                                t.path = fp;
+                            }
                             t.status = TaskStatus::Completed;
                             t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;
-                            let unselected: Vec<String> = t
-                                .files
-                                .iter()
-                                .filter(|f| !f.checked)
-                                .map(|f| f.name.clone())
-                                .collect();
-                            if !unselected.is_empty() {
-                                t.seeding = false;
-                                let out_dir = snapshot
-                                    .output_dir
-                                    .clone()
-                                    .unwrap_or_else(|| t.path.clone());
-                                self.cleanup_unselected_bt_files(
-                                    task_id.clone(),
-                                    out_dir,
-                                    unselected,
-                                    settings.download_dir.clone(),
-                                );
-                            } else {
-                                t.seeding = true;
-                            }
+                            t.seeding = seeding;
                             t.refresh_file_presence();
                             t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             if settings.sound_notify {
                                 play_completion_chime();
                             }
                             toasts.push(format!("{}: {}", rust_i18n::t!("toast_bt_completed"), t.name));
-                            need_reconcile = true;
-                            need_save = true;
                         }
                     }
+                    need_reconcile = true;
+                    need_save = true;
                 }
                 RuntimeEvent::Completed {
                     task_id,
@@ -939,13 +1076,16 @@ impl EngineRuntime {
                         t.down_speed = 0.0;
                         t.connections.clear();
                         let lower = error.to_ascii_lowercase();
+                        let is_duplicate_bt = lower.contains("duplicate torrent");
                         let is_locked = Path::new(&t.part_path()).exists()
                             && (lower.contains("os error 32")
                                 || lower.contains("os error 5")
                                 || lower.contains("sharing violation")
                                 || lower.contains("permission denied")
                                 || lower.contains("being used by another process"));
-                        t.error_msg = if is_locked {
+                        t.error_msg = if is_duplicate_bt {
+                            rust_i18n::t!("err_duplicate_bt_task").into_owned()
+                        } else if is_locked {
                             rust_i18n::t!("err_target_file_locked").into_owned()
                         } else {
                             error
@@ -1177,9 +1317,9 @@ pub(crate) fn resolve_task_file_conflict(
 
     let is_taken = |candidate: &str| -> bool {
         let p = Path::new(candidate);
-        let part = format!("{candidate}.part");
+        let temp_part = temp_part_path_for(candidate, &task.id);
         p.exists()
-            || Path::new(&part).exists()
+            || Path::new(&temp_part).exists()
             || existing_tasks
                 .iter()
                 .any(|t| t.id != task.id && t.path.eq_ignore_ascii_case(candidate))

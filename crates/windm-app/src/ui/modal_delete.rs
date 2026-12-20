@@ -313,14 +313,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 app.toasts.push(msg);
             }
             DeleteConfirmState::ClearDownloading { count, filter } => {
-                let to_remove: Vec<(String, String)> = app
+                let to_remove: Vec<windm_core::Task> = app
                     .tasks
                     .iter()
                     .filter(|t| filter.matches(t.status))
-                    .map(|t| (t.id.clone(), t.part_path()))
+                    .cloned()
                     .collect();
-                for (id, part_path) in to_remove {
-                    app.runtime.cancel_and_cleanup(&id, part_path);
+                for task in &to_remove {
+                    app.runtime.cancel_and_cleanup(task, &app.settings.download_dir);
                 }
                 app.tasks.retain(|t| !filter.matches(t.status));
                 if let Some(sel) = &app.selected_task_id

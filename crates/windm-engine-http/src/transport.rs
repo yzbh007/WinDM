@@ -422,6 +422,7 @@ pub struct UrlProbeInfo {
     pub latency_ms: u64,
     pub server_ip: Option<std::net::IpAddr>,
     pub status_code: u16,
+    pub is_torrent: bool,
 }
 
 fn parse_content_range_total(val: &str) -> Option<u64> {
@@ -533,10 +534,87 @@ pub async fn probe_http_url(
         None
     };
 
+    let content_type = opened
+        .response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_disp = opened
+        .response
+        .headers()
+        .get(http::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let final_path = opened
+        .final_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_torrent = content_type.contains("application/x-bittorrent")
+        || content_disp.contains(".torrent")
+        || final_path.ends_with(".torrent");
+
     Ok(UrlProbeInfo {
         total_bytes,
         latency_ms,
         server_ip,
         status_code: opened.response.status().as_u16(),
+        is_torrent,
     })
+}
+
+/// Download a small HTTP/HTTPS payload (such as a `.torrent` file) using WinDM's proxy & auth settings.
+pub async fn fetch_http_bytes(
+    url: &str,
+    proxy: &ProxyConfig,
+    use_auth: bool,
+    auth_user: &str,
+    auth_pass: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    use http_body_util::BodyExt;
+
+    let mut headers = HeaderMap::new();
+    if use_auth && (!auth_user.is_empty() || !auth_pass.is_empty()) {
+        headers.insert(http::header::AUTHORIZATION, basic_auth_header(auth_user, auth_pass));
+    }
+
+    let opened = tokio::time::timeout(
+        Duration::from_secs(15),
+        send_hyper_request(url, Method::GET, &headers, proxy),
+    )
+    .await
+    .map_err(|_| "Torrent download timed out".to_string())??;
+
+    let status = opened.response.status();
+    if !status.is_success() {
+        let reason = status.canonical_reason().unwrap_or("");
+        return Err(format!("HTTP {} {reason}", status.as_u16()).trim().to_string());
+    }
+
+    let mut body = opened.response.into_body();
+    let mut out = Vec::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.map_err(|e| format!("Body read error: {e}"))?;
+            if let Some(chunk) = frame.data_ref() {
+                if out.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(format!("Torrent payload exceeds {} MB limit", max_bytes / (1024 * 1024)));
+                }
+                out.extend_from_slice(chunk);
+            }
+        }
+        Ok::<(), String>(())
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok(())) => Ok(out),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("Torrent download timed out".to_string()),
+    }
 }

@@ -197,7 +197,14 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let backend_info = detect_render_backend(cc);
-            Ok(Box::new(WinDmApp::new(cc, backend_info)))
+            let mut app = WinDmApp::new(cc, backend_info);
+            if let Some(arg) = std::env::args().nth(1) {
+                let trimmed = arg.trim();
+                if !trimmed.is_empty() && windm_core::detect_protocol(trimmed).is_some() {
+                    app.open_new_task_modal_with_url(trimmed.to_string());
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
 }

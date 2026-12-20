@@ -28,6 +28,39 @@ pub fn default_db_path() -> PathBuf {
     PathBuf::from("windm.db")
 }
 
+/// Resolve `%LOCALAPPDATA%\WinDM\torrents` for managed `.torrent` metadata cache.
+pub fn default_torrents_dir() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
+        && !local_app_data.is_empty()
+    {
+        return PathBuf::from(local_app_data).join("WinDM").join("torrents");
+    }
+    PathBuf::from("torrents")
+}
+
+/// Persist `.torrent` bytes into the managed app-data cache so tasks remain resumable
+/// even if the user deletes or moves the original `.torrent` file.
+pub fn save_torrent_cache(info_hash: &str, bytes: &[u8]) -> Result<PathBuf, StorageError> {
+    let dir = default_torrents_dir();
+    std::fs::create_dir_all(&dir)?;
+    let safe_hash: String = info_hash
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let filename = if safe_hash.is_empty() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        format!("torrent_{ts}.torrent")
+    } else {
+        format!("{safe_hash}.torrent")
+    };
+    let path = dir.join(filename);
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 pub struct StorageDb {
     conn: Mutex<Connection>,
 }

@@ -66,12 +66,19 @@ impl Task {
 
         let name = if proto == Protocol::Magnet {
             extract_magnet_dn(raw_url).unwrap_or_else(|| format!("Magnet_{id}"))
+        } else if proto == Protocol::Bt && !raw_url.contains("://") {
+            std::path::Path::new(raw_url.trim())
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Torrent_{id}"))
         } else {
             raw_url
-                .split('/')
+                .split(['/', '\\'])
                 .filter(|s| !s.is_empty())
                 .next_back()
-                .map(|s| s.split('?').next().unwrap_or(s).to_string())
+                .map(|s| s.split(['?', '#']).next().unwrap_or(s).to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("download_{id}.bin"))
         };
@@ -125,6 +132,8 @@ impl Task {
             segments: Vec::new(),
             file_missing: false,
             missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),
@@ -187,6 +196,8 @@ impl MockEngine {
                 segments: Vec::new(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -245,6 +256,8 @@ impl MockEngine {
                 hash_algo: "SHA-256 (BT v2)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.18,
                 error_msg: String::new(),
@@ -324,6 +337,8 @@ impl MockEngine {
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -365,6 +380,8 @@ impl MockEngine {
                 hash_algo: "SHA-256 (SHA-NI)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -399,6 +416,8 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -433,6 +452,8 @@ impl MockEngine {
                 hash_algo: "SHA-1 (SIMD)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.05,
                 error_msg: String::new(),
@@ -475,6 +496,8 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: "连接超时 (530 / ETIMEDOUT)".into(),
@@ -559,6 +582,8 @@ impl MockEngine {
                 hash_algo: "SHA-256 (校验通过)".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -593,6 +618,8 @@ impl MockEngine {
                 hash_algo: "CRC32C".into(),
                 file_missing: false,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -627,6 +654,8 @@ impl MockEngine {
                 hash_algo: "SHA-256".into(),
                 file_missing: true,
                 missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
                 seeding: false,
                 share_ratio: 0.0,
                 error_msg: String::new(),
@@ -707,6 +736,8 @@ impl MockEngine {
             hash_algo: "SHA-256 (SHA-NI)".into(),
             file_missing: false,
             missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),

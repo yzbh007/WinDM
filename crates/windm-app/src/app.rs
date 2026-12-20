@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rust_i18n::t;
@@ -5,6 +6,7 @@ use windm_core::{
     AppSettings, BatchSpec, CompletedProtoFilter, DownloadingStatusFilter, InspectorTab, Language, NavView,
     Task, TaskStatus, ThemeMode, ToastQueue, match_clipboard_download_url,
 };
+use windm_engine_bt::{TorrentPreview, parse_torrent_bytes};
 use windm_platform::{
     ClipboardWatcher, DiskSpaceInfo, ProcessTelemetry, default_download_dir, disk_free_space_for_path,
     set_window_titlebar_appearance,
@@ -25,6 +27,7 @@ pub struct RenderBackendInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewTaskModalTab {
     Single,
+    Torrent,
     Batch,
 }
 
@@ -37,11 +40,35 @@ pub enum UrlProbeState {
 }
 
 #[derive(Debug, Clone)]
+pub struct ProbeSlot {
+    pub seq: u64,
+    pub target_url: String,
+    pub last_edit: Option<Instant>,
+    pub last_sent_url: String,
+    pub state: UrlProbeState,
+}
+
+impl Default for ProbeSlot {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            target_url: String::new(),
+            last_edit: None,
+            last_sent_url: String::new(),
+            state: UrlProbeState::Idle,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct NewTaskModalState {
     pub open: bool,
     pub tab: NewTaskModalTab,
     pub urls_text: String,
-    pub url_placeholder: Option<String>,
+    pub torrent_file_path: Option<String>,
+    pub torrent_file_size: u64,
+    pub torrent_preview: Option<TorrentPreview>,
+    pub torrent_error: Option<String>,
     pub batch: BatchSpec,
     pub num_from_text: String,
     pub num_to_text: String,
@@ -51,11 +78,9 @@ pub struct NewTaskModalState {
     pub auth_pass: String,
     pub save_dir: String,
     pub save_dir_disk: DiskSpaceInfo,
-    pub probe_seq: u64,
-    pub probe_target_url: String,
-    pub probe_last_edit: Option<Instant>,
-    pub probe_last_sent_url: String,
-    pub probe_state: UrlProbeState,
+    pub next_probe_seq: u64,
+    pub single_probe: ProbeSlot,
+    pub batch_probe: ProbeSlot,
 }
 
 impl NewTaskModalState {
@@ -65,7 +90,10 @@ impl NewTaskModalState {
             open: false,
             tab: NewTaskModalTab::Single,
             urls_text: String::new(),
-            url_placeholder: None,
+            torrent_file_path: None,
+            torrent_file_size: 0,
+            torrent_preview: None,
+            torrent_error: None,
             num_from_text: batch.num_from.to_string(),
             num_to_text: batch.num_to.to_string(),
             num_width_text: batch.num_width.to_string(),
@@ -75,30 +103,81 @@ impl NewTaskModalState {
             auth_pass: String::new(),
             save_dir: default_dir.to_string(),
             save_dir_disk: disk_free_space_for_path(default_dir),
-            probe_seq: 0,
-            probe_target_url: String::new(),
-            probe_last_edit: None,
-            probe_last_sent_url: String::new(),
-            probe_state: UrlProbeState::Idle,
+            next_probe_seq: 1,
+            single_probe: ProbeSlot::default(),
+            batch_probe: ProbeSlot::default(),
         }
+    }
+
+    pub fn load_local_torrent_file(&mut self, path: String) {
+        const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
+        self.tab = NewTaskModalTab::Torrent;
+        self.torrent_file_path = Some(path.clone());
+        self.torrent_file_size = 0;
+        self.torrent_preview = None;
+        self.torrent_error = None;
+
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX_TORRENT_BYTES => {
+                self.torrent_file_size = meta.len();
+                self.torrent_error = Some("种子文件超过 10 MB 限制".to_string());
+                return;
+            }
+            Ok(meta) => {
+                self.torrent_file_size = meta.len();
+            }
+            Err(e) => {
+                self.torrent_error = Some(e.to_string());
+                return;
+            }
+        }
+
+        match std::fs::read(&path) {
+            Ok(bytes) => match parse_torrent_bytes(&bytes) {
+                Ok(preview) => {
+                    self.torrent_preview = Some(preview);
+                }
+                Err(e) => {
+                    self.torrent_error = Some(e.to_string());
+                }
+            },
+            Err(e) => {
+                self.torrent_error = Some(e.to_string());
+            }
+        }
+    }
+
+    pub fn clear_local_torrent(&mut self) {
+        self.torrent_file_path = None;
+        self.torrent_file_size = 0;
+        self.torrent_preview = None;
+        self.torrent_error = None;
     }
 
     pub fn refresh_disk_info(&mut self) {
         self.save_dir_disk = disk_free_space_for_path(&self.save_dir);
     }
 
-    pub fn reset_probe(&mut self) {
-        self.probe_seq = self.probe_seq.wrapping_add(1);
-        self.probe_target_url.clear();
-        self.probe_last_edit = None;
-        self.probe_last_sent_url.clear();
-        self.probe_state = UrlProbeState::Idle;
+    pub fn reset_single_probe(&mut self) {
+        self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
+        self.single_probe = ProbeSlot {
+            seq: self.next_probe_seq,
+            ..ProbeSlot::default()
+        };
+    }
+
+    pub fn reset_batch_probe(&mut self) {
+        self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
+        self.batch_probe = ProbeSlot {
+            seq: self.next_probe_seq,
+            ..ProbeSlot::default()
+        };
     }
 
     pub fn reset_form(&mut self, default_dir: &str) {
-        let next_seq = self.probe_seq.wrapping_add(1);
+        let next_seq = self.next_probe_seq.wrapping_add(1);
         *self = Self::new(default_dir);
-        self.probe_seq = next_seq;
+        self.next_probe_seq = next_seq;
     }
 }
 
@@ -295,7 +374,20 @@ impl WinDmApp {
 
     pub fn open_new_task_modal_with_url(&mut self, url: String) {
         self.new_task_modal.reset_form(&self.settings.download_dir);
-        self.new_task_modal.urls_text = url;
+        let norm = windm_core::normalize_download_url(&url);
+        if norm.to_ascii_lowercase().ends_with(".torrent") && Path::new(&norm).is_file() {
+            self.new_task_modal.load_local_torrent_file(norm);
+        } else {
+            self.new_task_modal.urls_text = url;
+        }
+        self.new_task_modal.open = true;
+    }
+
+    pub fn open_new_task_modal_with_torrent(&mut self, path: String) {
+        if !self.new_task_modal.open {
+            self.new_task_modal.reset_form(&self.settings.download_dir);
+        }
+        self.new_task_modal.load_local_torrent_file(path);
         self.new_task_modal.open = true;
     }
 
@@ -362,8 +454,14 @@ impl WinDmApp {
             .poll_events(&mut self.tasks, &mut self.dht_nodes, &self.settings, &mut self.toasts);
 
         for (seq, _url, res) in self.runtime.drain_url_probes() {
-            if seq == self.new_task_modal.probe_seq {
-                self.new_task_modal.probe_state = match res {
+            if seq == self.new_task_modal.single_probe.seq && seq != 0 {
+                self.new_task_modal.single_probe.state = match res {
+                    Ok(info) => UrlProbeState::Ready(info),
+                    Err(e) => UrlProbeState::Failed(e),
+                };
+                ctx.request_repaint();
+            } else if seq == self.new_task_modal.batch_probe.seq && seq != 0 {
+                self.new_task_modal.batch_probe.state = match res {
                     Ok(info) => UrlProbeState::Ready(info),
                     Err(e) => UrlProbeState::Failed(e),
                 };
@@ -371,28 +469,39 @@ impl WinDmApp {
             }
         }
 
-        if self.new_task_modal.open
-            && !self.new_task_modal.probe_target_url.is_empty()
-            && self.new_task_modal.probe_target_url != self.new_task_modal.probe_last_sent_url
-            && self
-                .new_task_modal
-                .probe_last_edit
-                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(380))
-        {
-            let target = self.new_task_modal.probe_target_url.clone();
-            self.new_task_modal.probe_seq = self.new_task_modal.probe_seq.wrapping_add(1);
-            self.new_task_modal.probe_last_sent_url = target.clone();
-            self.new_task_modal.probe_last_edit = None;
-            self.new_task_modal.probe_state = UrlProbeState::Probing;
-            self.runtime.probe_url(
-                self.new_task_modal.probe_seq,
-                target,
-                &self.settings,
-                self.new_task_modal.use_auth,
-                self.new_task_modal.auth_user.clone(),
-                self.new_task_modal.auth_pass.clone(),
+        if self.new_task_modal.open {
+            let dispatch_probe = |slot: &mut ProbeSlot, next_seq: &mut u64| {
+                if !slot.target_url.is_empty()
+                    && slot.target_url != slot.last_sent_url
+                    && slot
+                        .last_edit
+                        .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(380))
+                {
+                    let target = slot.target_url.clone();
+                    *next_seq = next_seq.wrapping_add(1);
+                    slot.seq = *next_seq;
+                    slot.last_sent_url = target.clone();
+                    slot.last_edit = None;
+                    slot.state = UrlProbeState::Probing;
+                    self.runtime.probe_url(
+                        slot.seq,
+                        target,
+                        &self.settings,
+                        self.new_task_modal.use_auth,
+                        self.new_task_modal.auth_user.clone(),
+                        self.new_task_modal.auth_pass.clone(),
+                    );
+                    ctx.request_repaint();
+                }
+            };
+            dispatch_probe(
+                &mut self.new_task_modal.single_probe,
+                &mut self.new_task_modal.next_probe_seq,
             );
-            ctx.request_repaint();
+            dispatch_probe(
+                &mut self.new_task_modal.batch_probe,
+                &mut self.new_task_modal.next_probe_seq,
+            );
         }
 
         if self.settings.clipboard_monitor
@@ -451,8 +560,10 @@ impl WinDmApp {
         if has_active_animation {
             ctx.request_repaint_after(Duration::from_millis(66));
         } else if self.new_task_modal.open
-            && (self.new_task_modal.probe_last_edit.is_some()
-                || matches!(self.new_task_modal.probe_state, UrlProbeState::Probing))
+            && (self.new_task_modal.single_probe.last_edit.is_some()
+                || matches!(self.new_task_modal.single_probe.state, UrlProbeState::Probing)
+                || self.new_task_modal.batch_probe.last_edit.is_some()
+                || matches!(self.new_task_modal.batch_probe.state, UrlProbeState::Probing))
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if self.settings.clipboard_monitor {
@@ -535,7 +646,62 @@ impl eframe::App for WinDmApp {
             ui::modal_delete::show(self, &ctx, screen);
         }
 
-        // 7. Non-blocking Toast Overlay
+        // 7. Global .torrent drag & drop handler + hover overlay
+        let dropped_torrent = ctx.input(|i| {
+            i.raw.dropped_files.iter().find_map(|f| {
+                let p = f.path();
+                let is_torrent = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("torrent"));
+                if is_torrent {
+                    Some(p.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(torrent_path) = dropped_torrent {
+            self.open_new_task_modal_with_torrent(torrent_path);
+            ctx.request_repaint();
+        }
+
+        let hovering_torrent = ctx.input(|i| {
+            i.raw.hovered_files.iter().any(|f| {
+                f.path
+                    .as_ref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+                    || f.mime.eq_ignore_ascii_case("application/x-bittorrent")
+            })
+        });
+        if hovering_torrent {
+            egui::Area::new(egui::Id::unique("torrent_drop_overlay"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(screen.min)
+                .show(&ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(15, 23, 42, 165));
+                    let inner = rect.shrink(28.0);
+                    painter.rect_stroke(
+                        inner,
+                        16.0,
+                        egui::Stroke::new(2.0, self.palette.sky),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        t!("modal_torrent_drop_overlay").as_ref(),
+                        egui::FontId::proportional(20.0),
+                        egui::Color32::WHITE,
+                    );
+                });
+        }
+
+        // 8. Non-blocking Toast Overlay
         ui::toast_overlay::show(self, &ctx);
     }
 }

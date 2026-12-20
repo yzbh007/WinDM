@@ -6,13 +6,13 @@ use tokio::sync::watch;
 use windm_core::{
     AppSettings, BucketState, FileConflictPolicy, Language, Protocol, RateLimiter, Task, TaskStatus, ToastQueue,
 };
-use windm_engine_bt::{BtManager, BtTaskSnapshot};
+use windm_engine_bt::{BtManager, BtTaskSnapshot, TorrentPreview, parse_torrent_bytes};
 use windm_engine_ftp::{
     FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task, probe_ftp_url,
 };
 use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task,
-    probe_http_url, test_proxy_connectivity,
+    fetch_http_bytes, probe_http_url, test_proxy_connectivity,
 };
 use windm_platform::{lookup_country_code, play_completion_chime};
 use windm_storage::{StorageDb, compute_sha256_file, default_db_path, remove_file_if_exists};
@@ -24,10 +24,13 @@ struct RunningTaskControl {
 }
 
 #[derive(Debug, Clone)]
-pub struct UrlProbeResult {
-    pub total_bytes: Option<u64>,
-    pub country_code: Option<String>,
-    pub latency_ms: u64,
+pub enum UrlProbeResult {
+    Direct {
+        total_bytes: Option<u64>,
+        country_code: Option<String>,
+        latency_ms: u64,
+    },
+    Torrent(TorrentPreview),
 }
 
 enum RuntimeEvent {
@@ -255,24 +258,68 @@ impl EngineRuntime {
         });
     }
 
-    pub fn update_bt_only_files(&self, task_id: &str, selected_indices: Vec<usize>) {
+    pub fn cleanup_unselected_bt_files(
+        &self,
+        task_id: String,
+        output_dir: String,
+        unselected_files: Vec<String>,
+        download_root: String,
+    ) {
+        if unselected_files.is_empty() {
+            return;
+        }
         let bt_cell = Arc::clone(&self.bt_manager);
-        let tid = task_id.to_string();
         self.rt.spawn(async move {
-            if let Some(bt) = bt_cell.get() {
-                let _ = bt.update_only_files(&tid, selected_indices).await;
+            // Release librqbit's open file handles (keep downloaded files) so Windows allows deleting placeholders
+            if let Some(bt) = bt_cell.get()
+                && bt.has_task(&task_id)
+            {
+                let _ = bt.remove(&task_id, false).await;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            let base = PathBuf::from(&output_dir);
+            let root = PathBuf::from(&download_root);
+            for rel in &unselected_files {
+                let p = base.join(rel);
+                remove_file_if_exists(p.clone()).await;
+                if let Some(parent) = p.parent() {
+                    prune_empty_parents(parent.to_path_buf(), &root).await;
+                }
             }
         });
     }
 
-    pub fn remove_bt_record(&self, task_id: &str, delete_files: bool) {
+    pub fn remove_bt_record(
+        &self,
+        task_id: &str,
+        delete_files: bool,
+        task_path: String,
+        file_names: Vec<String>,
+        download_root: String,
+        torrent_cache_path: Option<String>,
+    ) {
         let bt_cell = Arc::clone(&self.bt_manager);
         let tid = task_id.to_string();
         self.rt.spawn(async move {
-            if let Some(bt) = bt_cell.get()
+            let had_handle = if let Some(bt) = bt_cell.get()
                 && bt.has_task(&tid)
             {
                 let _ = bt.remove(&tid, delete_files).await;
+                true
+            } else {
+                false
+            };
+
+            if delete_files {
+                if had_handle {
+                    // Brief grace wait so Windows releases file handles after librqbit drops the torrent
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+                cleanup_bt_local_files(&task_path, &file_names, &download_root).await;
+            }
+
+            if let Some(cache_path) = torrent_cache_path {
+                remove_file_if_exists(PathBuf::from(cache_path)).await;
             }
         });
     }
@@ -587,7 +634,13 @@ impl EngineRuntime {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| default_dir.clone());
         let task_id = task.id.clone();
-        let url = task.url.clone();
+        let source = task
+            .torrent_cache_path
+            .as_deref()
+            .filter(|p| Path::new(p).is_file())
+            .unwrap_or(&task.url)
+            .to_string();
+        let only_files = task.bt_selected_files.clone();
 
         self.rt.spawn(async move {
             let bt_res = bt_cell
@@ -626,7 +679,7 @@ impl EngineRuntime {
                 });
             }
 
-            if let Err(e) = bt.start_or_resume(&task_id, &url, output_dir, None).await {
+            if let Err(e) = bt.start_or_resume(&task_id, &source, output_dir, only_files).await {
                 let _ = tx.send(RuntimeEvent::Failed {
                     task_id,
                     error: e.to_string(),
@@ -785,7 +838,27 @@ impl EngineRuntime {
                             t.status = TaskStatus::Completed;
                             t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;
-                            t.seeding = true;
+                            let unselected: Vec<String> = t
+                                .files
+                                .iter()
+                                .filter(|f| !f.checked)
+                                .map(|f| f.name.clone())
+                                .collect();
+                            if !unselected.is_empty() {
+                                t.seeding = false;
+                                let out_dir = snapshot
+                                    .output_dir
+                                    .clone()
+                                    .unwrap_or_else(|| t.path.clone());
+                                self.cleanup_unselected_bt_files(
+                                    task_id.clone(),
+                                    out_dir,
+                                    unselected,
+                                    settings.download_dir.clone(),
+                                );
+                            } else {
+                                t.seeding = true;
+                            }
                             t.refresh_file_presence();
                             t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             if settings.sound_notify {
@@ -913,13 +986,33 @@ impl EngineRuntime {
             &settings.proxy_pass,
         );
         let tx = self.probe_tx.clone();
+        let bt_cell = Arc::clone(&self.bt_manager);
+        let default_dir = PathBuf::from(&settings.download_dir);
         self.rt.spawn(async move {
+            const MAX_TORRENT_BYTES: usize = 10 * 1024 * 1024;
             let normalized = windm_core::normalize_download_url(&url);
             let proto = windm_core::detect_protocol(&normalized);
             let res = match proto {
                 Some(Protocol::Http) => {
                     match probe_http_url(&normalized, &proxy, use_auth, &auth_user, &auth_pass).await {
-                        Ok(info) => Ok(UrlProbeResult {
+                        Ok(info) if info.is_torrent => {
+                            match fetch_http_bytes(
+                                &normalized,
+                                &proxy,
+                                use_auth,
+                                &auth_user,
+                                &auth_pass,
+                                MAX_TORRENT_BYTES,
+                            )
+                            .await
+                            {
+                                Ok(bytes) => parse_torrent_bytes(&bytes)
+                                    .map(UrlProbeResult::Torrent)
+                                    .map_err(|e| e.to_string()),
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Ok(info) => Ok(UrlProbeResult::Direct {
                             total_bytes: info.total_bytes,
                             country_code: info.server_ip.and_then(lookup_country_code),
                             latency_ms: info.latency_ms,
@@ -929,12 +1022,55 @@ impl EngineRuntime {
                 }
                 Some(Protocol::Ftp) => {
                     match probe_ftp_url(&normalized, use_auth, &auth_user, &auth_pass).await {
-                        Ok(info) => Ok(UrlProbeResult {
+                        Ok(info) => Ok(UrlProbeResult::Direct {
                             total_bytes: info.total_bytes,
                             country_code: info.server_ip.and_then(lookup_country_code),
                             latency_ms: info.latency_ms,
                         }),
                         Err(e) => Err(e),
+                    }
+                }
+                Some(Protocol::Bt) => {
+                    let lower = normalized.to_ascii_lowercase();
+                    if lower.starts_with("http://") || lower.starts_with("https://") {
+                        match fetch_http_bytes(
+                            &normalized,
+                            &proxy,
+                            use_auth,
+                            &auth_user,
+                            &auth_pass,
+                            MAX_TORRENT_BYTES,
+                        )
+                        .await
+                        {
+                            Ok(bytes) => parse_torrent_bytes(&bytes)
+                                .map(UrlProbeResult::Torrent)
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        match tokio::fs::read(&normalized).await {
+                            Ok(bytes) => parse_torrent_bytes(&bytes)
+                                .map(UrlProbeResult::Torrent)
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
+                Some(Protocol::Magnet) => {
+                    let bt_res = bt_cell
+                        .get_or_try_init(|| async {
+                            let mgr = BtManager::new(default_dir).await?;
+                            Ok::<Arc<BtManager>, windm_engine_bt::BtEngineError>(Arc::new(mgr))
+                        })
+                        .await;
+                    match bt_res {
+                        Ok(bt) => bt
+                            .probe_magnet_metadata(&normalized, std::time::Duration::from_secs(45))
+                            .await
+                            .map(UrlProbeResult::Torrent)
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
                     }
                 }
                 _ => Err("Unsupported protocol for probe".to_string()),
@@ -957,6 +1093,75 @@ pub(crate) fn now_unix_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    let sa = a.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let sb = b.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    !sa.is_empty() && sa == sb
+}
+
+async fn prune_empty_parents(mut dir: PathBuf, stop_at: &Path) {
+    loop {
+        if dir.as_os_str().is_empty() || same_dir_path(&dir, stop_at) {
+            break;
+        }
+        if tokio::fs::remove_dir(&dir).await.is_err() {
+            break;
+        }
+        match dir.parent() {
+            Some(p) => dir = p.to_path_buf(),
+            None => break,
+        }
+    }
+}
+
+/// Safely remove local files belonging to a BT/Magnet task (used as a fallback when
+/// the task's in-memory `librqbit` handle no longer exists, e.g. after app restart).
+async fn cleanup_bt_local_files(task_path: &str, file_names: &[String], download_root: &str) {
+    let target = PathBuf::from(task_path);
+    let root = PathBuf::from(download_root);
+
+    if target.is_file() {
+        remove_file_if_exists(target).await;
+        return;
+    }
+
+    if target.is_dir() {
+        if !same_dir_path(&target, &root) {
+            // Dedicated torrent subfolder: remove its files and then remove the folder itself
+            let _ = tokio::fs::remove_dir_all(&target).await;
+            return;
+        }
+        // `target` is the shared download root itself (multi-file torrent with common top folder):
+        // delete only this task's files and prune empty subdirectories below `root`.
+        for rel in file_names {
+            let p = target.join(rel);
+            remove_file_if_exists(p.clone()).await;
+            if let Some(parent) = p.parent() {
+                prune_empty_parents(parent.to_path_buf(), &root).await;
+            }
+        }
+        return;
+    }
+
+    // Fallback: `task_path` wasn't found directly; try deleting each tracked file under `download_root`
+    // or `task_path`'s parent directory.
+    let base = target
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.clone());
+    for rel in file_names {
+        let p = base.join(rel);
+        remove_file_if_exists(p.clone()).await;
+        if let Some(parent) = p.parent() {
+            prune_empty_parents(parent.to_path_buf(), &root).await;
+        }
+    }
 }
 
 /// Apply `FileConflictPolicy` to a single-file task's `path` & `name`.

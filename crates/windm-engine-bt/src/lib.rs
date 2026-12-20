@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ManagedTorrent, Session, SessionOptions,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session,
+    SessionOptions, torrent_from_bytes,
 };
 use thiserror::Error;
 use windm_core::{BucketState, ConnectionInfo, FileEntry, format_size_bytes};
@@ -20,6 +21,123 @@ pub enum BtEngineError {
     AddTorrent(String),
     #[error("Torrent operation failed: {0}")]
     Operation(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct TorrentPreviewFile {
+    pub index: usize,
+    pub path: String,
+    pub len: u64,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TorrentPreview {
+    pub info_hash: String,
+    pub name: String,
+    pub total_bytes: u64,
+    pub piece_length: u32,
+    pub tracker_count: usize,
+    pub is_private: bool,
+    pub files: Vec<TorrentPreviewFile>,
+    pub raw_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MagnetUriSummary {
+    pub info_hash: String,
+    pub name: Option<String>,
+    pub exact_length: Option<u64>,
+    pub tracker_count: usize,
+}
+
+/// Synchronously parse `.torrent` bencode bytes for instant modal preview and validation.
+pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError> {
+    let meta = torrent_from_bytes(bytes)
+        .map_err(|e| BtEngineError::AddTorrent(format!("Invalid .torrent file: {e}")))?;
+    let info_hash = meta.info_hash.as_string();
+    let mut trackers: HashSet<String> = HashSet::new();
+    for tr in meta.iter_announce() {
+        if let Ok(s) = std::str::from_utf8(tr.as_ref()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                trackers.insert(trimmed.to_string());
+            }
+        }
+    }
+    let tracker_count = trackers.len();
+
+    let info = meta
+        .info
+        .data
+        .validate()
+        .map_err(|e| BtEngineError::AddTorrent(format!("Invalid torrent info: {e}")))?;
+
+    let mut files = Vec::new();
+    let mut total_bytes = 0u64;
+    for (index, fd) in info.iter_file_details().enumerate() {
+        let len = fd.len;
+        total_bytes = total_bytes.saturating_add(len);
+        let path = fd
+            .filename
+            .iter_components()
+            .map(|c| c.into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        files.push(TorrentPreviewFile {
+            index,
+            path,
+            len,
+            selected: true,
+        });
+    }
+
+    let name = info
+        .name()
+        .map(|n| n.into_owned())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| files.first().map(|f| f.path.clone()))
+        .unwrap_or_else(|| "torrent".to_string());
+
+    Ok(TorrentPreview {
+        info_hash,
+        name,
+        total_bytes,
+        piece_length: info.info().piece_length,
+        tracker_count,
+        is_private: false,
+        files,
+        raw_bytes: bytes.to_vec(),
+    })
+}
+
+/// Synchronously parse a Magnet URI for instant 0ms preview before DHT metadata arrives.
+pub fn parse_magnet_uri_summary(uri: &str) -> Result<MagnetUriSummary, BtEngineError> {
+    let magnet = Magnet::parse(uri).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+    let info_hash = magnet
+        .as_id20()
+        .map(|id| id.as_string())
+        .or_else(|| magnet.as_id32().map(|id| id.as_string()))
+        .unwrap_or_default();
+    let exact_length = uri
+        .split_once('?')
+        .map(|(_, q)| q)
+        .and_then(|q| {
+            q.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                if k.eq_ignore_ascii_case("xl") {
+                    v.parse::<u64>().ok()
+                } else {
+                    None
+                }
+            })
+        });
+    Ok(MagnetUriSummary {
+        info_hash,
+        name: magnet.name,
+        exact_length,
+        tracker_count: magnet.trackers.len(),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +209,60 @@ impl BtManager {
             .unwrap_or_default()
     }
 
+    /// Probe a magnet link via DHT/trackers (`list_only`) to fetch full metadata & file list.
+    pub async fn probe_magnet_metadata(
+        &self,
+        magnet_uri: &str,
+        timeout: std::time::Duration,
+    ) -> Result<TorrentPreview, BtEngineError> {
+        let probe_opts = AddTorrentOptions {
+            list_only: true,
+            ..Default::default()
+        };
+        let resp = tokio::time::timeout(
+            timeout,
+            self.session
+                .add_torrent(AddTorrent::from_url(magnet_uri), Some(probe_opts)),
+        )
+        .await
+        .map_err(|_| BtEngineError::AddTorrent("DHT metadata lookup timed out".into()))?
+        .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+
+        match resp {
+            AddTorrentResponse::ListOnly(meta) => {
+                let bytes = meta.torrent_bytes.to_vec();
+                parse_torrent_bytes(&bytes)
+            }
+            AddTorrentResponse::AlreadyManaged(_, h) | AddTorrentResponse::Added(_, h) => {
+                let files = h
+                    .with_metadata(|m| {
+                        m.file_infos
+                            .iter()
+                            .enumerate()
+                            .map(|(index, fi)| TorrentPreviewFile {
+                                index,
+                                path: fi.relative_filename.to_string_lossy().into_owned(),
+                                len: fi.len,
+                                selected: true,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let total_bytes = files.iter().map(|f| f.len).sum();
+                Ok(TorrentPreview {
+                    info_hash: h.info_hash().as_string(),
+                    name: h.name().unwrap_or_else(|| "Magnet".to_string()),
+                    total_bytes,
+                    piece_length: 0,
+                    tracker_count: 0,
+                    is_private: false,
+                    files,
+                    raw_bytes: Vec::new(),
+                })
+            }
+        }
+    }
+
     /// Start a new BT/Magnet task or resume an existing paused handle.
     pub async fn start_or_resume(
         &self,
@@ -128,7 +300,13 @@ impl BtManager {
             .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
 
         let (resolved_dir, handle) = match probe_resp {
-            AddTorrentResponse::AlreadyManaged(_, h) => (output_dir.clone(), h),
+            AddTorrentResponse::AlreadyManaged(_, h) => {
+                if let Some(indices) = only_files {
+                    let set: HashSet<usize> = indices.into_iter().collect();
+                    let _ = self.session.update_only_files(&h, &set).await;
+                }
+                (output_dir.clone(), h)
+            }
             AddTorrentResponse::Added(_, h) => (output_dir.clone(), h),
             AddTorrentResponse::ListOnly(meta) => {
                 let resolved_dir = resolve_bt_output_dir(&output_dir, &meta.info);
@@ -136,7 +314,7 @@ impl BtManager {
                 let final_opts = AddTorrentOptions {
                     output_folder: Some(resolved_dir.to_string_lossy().into_owned()),
                     overwrite: true,
-                    only_files,
+                    only_files: only_files.clone(),
                     initial_peers: if meta.seen_peers.is_empty() {
                         None
                     } else {
@@ -150,7 +328,14 @@ impl BtManager {
                     .await
                     .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
                 let h = match resp {
-                    AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+                    AddTorrentResponse::Added(_, h) => h,
+                    AddTorrentResponse::AlreadyManaged(_, h) => {
+                        if let Some(indices) = only_files {
+                            let set: HashSet<usize> = indices.into_iter().collect();
+                            let _ = self.session.update_only_files(&h, &set).await;
+                        }
+                        h
+                    }
                     AddTorrentResponse::ListOnly(_) => {
                         return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
                     }

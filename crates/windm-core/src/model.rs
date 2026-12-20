@@ -135,6 +135,10 @@ pub struct Task {
     pub file_missing: bool,
     #[serde(default)]
     pub missing_files: Vec<String>,
+    #[serde(default)]
+    pub bt_selected_files: Option<Vec<usize>>,
+    #[serde(default)]
+    pub torrent_cache_path: Option<String>,
     pub seeding: bool,
     pub share_ratio: f64,
     pub error_msg: String,
@@ -178,6 +182,8 @@ impl Default for Task {
             segments: Vec::new(),
             file_missing: false,
             missing_files: Vec::new(),
+            bt_selected_files: None,
+            torrent_cache_path: None,
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),

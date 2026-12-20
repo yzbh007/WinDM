@@ -64,6 +64,100 @@ pub fn pick_folder(initial_dir: Option<&str>) -> Option<String> {
     }
 }
 
+/// Open native Win32 `IFileOpenDialog` filtered to `.torrent` files.
+pub fn pick_torrent_file(initial_dir: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+        use windows::Win32::UI::Shell::{
+            FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, IShellItem,
+            SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+        };
+        use windows::core::PCWSTR;
+
+        unsafe {
+            let coinit = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = coinit.is_ok();
+
+            let result = (|| -> Option<String> {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+                let opts = dialog.GetOptions().ok()?;
+                dialog
+                    .SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)
+                    .ok()?;
+
+                let name_torrent: Vec<u16> = OsStr::new("BitTorrent (*.torrent)")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let spec_torrent: Vec<u16> = OsStr::new("*.torrent")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let name_all: Vec<u16> = OsStr::new("All Files (*.*)")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let spec_all: Vec<u16> = OsStr::new("*.*")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: PCWSTR(name_torrent.as_ptr()),
+                        pszSpec: PCWSTR(spec_torrent.as_ptr()),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: PCWSTR(name_all.as_ptr()),
+                        pszSpec: PCWSTR(spec_all.as_ptr()),
+                    },
+                ];
+                let _ = dialog.SetFileTypes(&filters);
+                let _ = dialog.SetFileTypeIndex(1);
+
+                if let Some(dir) = initial_dir
+                    && Path::new(dir).is_dir()
+                {
+                    let wide: Vec<u16> = OsStr::new(dir).encode_wide().chain(std::iter::once(0)).collect();
+                    if let Ok(folder_item) =
+                        SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                    {
+                        let _ = dialog.SetFolder(&folder_item);
+                    }
+                }
+
+                if dialog.Show(None).is_err() {
+                    return None;
+                }
+
+                let item = dialog.GetResult().ok()?;
+                let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path_str = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0 as *const _));
+                path_str
+            })();
+
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
+        None
+    }
+}
+
 /// Open native Win32 `IFileSaveDialog` pre-filled with `initial_path`'s folder and filename.
 pub fn save_file_as(initial_path: &str) -> Option<String> {
     #[cfg(windows)]

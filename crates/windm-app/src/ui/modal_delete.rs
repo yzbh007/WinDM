@@ -224,7 +224,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
             } => {
                 if let Some(t) = app.tasks.iter().find(|t| t.id == task_id) {
                     if t.proto.is_p2p() {
-                        app.runtime.remove_bt_record(&task_id, delete_local_file);
+                        let cache_to_remove = t.torrent_cache_path.as_ref().and_then(|cp| {
+                            let shared = app
+                                .tasks
+                                .iter()
+                                .any(|other| other.id != task_id && other.torrent_cache_path.as_deref() == Some(cp.as_str()));
+                            if shared { None } else { Some(cp.clone()) }
+                        });
+                        let file_names: Vec<String> = t.files.iter().map(|f| f.name.clone()).collect();
+                        app.runtime.remove_bt_record(
+                            &task_id,
+                            delete_local_file,
+                            t.path.clone(),
+                            file_names,
+                            app.settings.download_dir.clone(),
+                            cache_to_remove,
+                        );
                     } else if delete_local_file {
                         app.runtime.delete_local_files(vec![t.path.clone()]);
                     }
@@ -247,13 +262,34 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 delete_local_files,
             } => {
                 let mut direct_paths = Vec::new();
-                for t in app
+                let removed_ids: std::collections::HashSet<String> = app
                     .tasks
                     .iter()
                     .filter(|t| t.status == TaskStatus::Completed && filter.matches(t.proto))
+                    .map(|t| t.id.clone())
+                    .collect();
+                for t in app
+                    .tasks
+                    .iter()
+                    .filter(|t| removed_ids.contains(&t.id))
                 {
                     if t.proto.is_p2p() {
-                        app.runtime.remove_bt_record(&t.id, delete_local_files);
+                        let cache_to_remove = t.torrent_cache_path.as_ref().and_then(|cp| {
+                            let still_used = app.tasks.iter().any(|other| {
+                                !removed_ids.contains(&other.id)
+                                    && other.torrent_cache_path.as_deref() == Some(cp.as_str())
+                            });
+                            if still_used { None } else { Some(cp.clone()) }
+                        });
+                        let file_names: Vec<String> = t.files.iter().map(|f| f.name.clone()).collect();
+                        app.runtime.remove_bt_record(
+                            &t.id,
+                            delete_local_files,
+                            t.path.clone(),
+                            file_names,
+                            app.settings.download_dir.clone(),
+                            cache_to_remove,
+                        );
                     } else if delete_local_files {
                         direct_paths.push(t.path.clone());
                     }

@@ -101,128 +101,91 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                             InspectorTab::Overview => {}
                             InspectorTab::Files => {
                                 ui.spacing_mut().item_spacing.y = px(5.0);
-                                let mut toast_msg: Option<String> = None;
-                                let mut bt_file_update: Option<(String, Vec<usize>)> = None;
-                                if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
-                                    let is_p2p = task.proto.is_p2p();
+                                if let Some(task) = app.tasks.iter().find(|t| t.id == id) {
                                     let is_completed = task.status == TaskStatus::Completed;
-                                    let mut any_changed = false;
-                                    for file in &mut task.files {
+                                    for file in &task.files {
                                         let is_file_missing = is_completed
                                             && task.missing_files.iter().any(|m| m == &file.name);
                                         Frame::NONE
                                             .fill(p.bg_card)
                                             .stroke(Stroke::new(1.0, p.border))
                                             .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(px_i8(12), px_i8(4)))
+                                            .inner_margin(Margin::symmetric(px_i8(12), px_i8(6)))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                ui.spacing_mut().interact_size.y = 0.0;
-                                                ui.horizontal(|ui| {
-                                                    let mut file_toggled = ui
-                                                        .checkbox(&mut file.checked, "")
-                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                        .changed();
-                                                    let mut rt = RichText::new(&file.name)
-                                                        .monospace()
-                                                        .size(font_size::monospace());
-                                                    if is_file_missing {
-                                                        rt = rt.strikethrough().color(p.rose);
-                                                    } else if file.checked {
-                                                        rt = rt.color(p.text_primary);
-                                                    } else {
-                                                        rt = rt.strikethrough().color(p.text_muted);
-                                                    }
-                                                    if ui
-                                                        .add(
-                                                            egui::Label::new(rt)
-                                                                .truncate()
-                                                                .selectable(false)
-                                                                .sense(egui::Sense::click()),
-                                                        )
-                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                        .clicked()
-                                                    {
-                                                        file.checked = !file.checked;
-                                                        file_toggled = true;
-                                                    }
-                                                    if is_file_missing {
-                                                        Frame::NONE
-                                                            .fill(p.alpha(p.rose, 32))
-                                                            .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
-                                                            .corner_radius(CornerRadius::same(4))
-                                                            .inner_margin(Margin::symmetric(px_i8(5), px_i8(1)))
-                                                            .show(ui, |ui| {
-                                                                ui.label(
-                                                                    RichText::new(t!("inspector_file_missing").as_ref())
-                                                                        .size(px(10.0))
-                                                                        .color(p.rose),
-                                                                );
-                                                            });
-                                                    }
-                                                    if file_toggled {
-                                                        any_changed = true;
-                                                        toast_msg = Some(format!(
-                                                            "{} {}",
-                                                            if file.checked {
-                                                                t!("inspector_file_checked")
-                                                            } else {
-                                                                t!("inspector_file_skipped")
-                                                            },
-                                                            file.name
-                                                        ));
-                                                    }
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(ui.available_width(), px(20.0)),
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("{:.1}%", file.progress))
+                                                                .monospace()
+                                                                .strong()
+                                                                .size(font_size::small())
+                                                                .color(p.text_primary),
+                                                        );
+                                                        let (bar_r, _) = ui.allocate_exact_size(
+                                                            vec2(px(80.0), px(6.0)),
+                                                            Sense::hover(),
+                                                        );
+                                                        ui.painter().rect_filled(bar_r, px(3.0), p.bg_elevated);
+                                                        let fw = bar_r.width() * (file.progress as f32 / 100.0);
+                                                        if fw > 0.0 {
+                                                            ui.painter().rect_filled(
+                                                                Rect::from_min_size(bar_r.min, vec2(fw, px(6.0))),
+                                                                px(3.0),
+                                                                p.sky_btn_hover,
+                                                            );
+                                                        }
+                                                        ui.label(
+                                                            RichText::new(format_size_mb(file.size_mb))
+                                                                .monospace()
+                                                                .size(font_size::small())
+                                                                .color(p.text_secondary),
+                                                        );
+                                                        ui.add_space(px(8.0));
 
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!("{:.1}%", file.progress))
+                                                        ui.with_layout(
+                                                            egui::Layout::left_to_right(egui::Align::Center),
+                                                            |ui| {
+                                                                let mut rt = RichText::new(&file.name)
                                                                     .monospace()
-                                                                    .strong()
-                                                                    .size(font_size::small())
-                                                                    .color(p.text_primary),
-                                                            );
-                                                            let (bar_r, _) = ui.allocate_exact_size(
-                                                                vec2(px(80.0), px(6.0)),
-                                                                Sense::hover(),
-                                                            );
-                                                            ui.painter().rect_filled(bar_r, px(3.0), p.bg_elevated);
-                                                            let fw = bar_r.width() * (file.progress as f32 / 100.0);
-                                                            if fw > 0.0 {
-                                                                ui.painter().rect_filled(
-                                                                    Rect::from_min_size(bar_r.min, vec2(fw, px(6.0))),
-                                                                    px(3.0),
-                                                                    p.sky_btn_hover,
-                                                                );
-                                                            }
-                                                            ui.label(
-                                                                RichText::new(format_size_mb(file.size_mb))
-                                                                    .monospace()
-                                                                    .size(font_size::small())
-                                                                    .color(p.text_secondary),
-                                                            );
-                                                        },
-                                                    );
-                                                });
+                                                                    .size(font_size::monospace());
+                                                                if is_file_missing {
+                                                                    rt = rt.strikethrough().color(p.rose);
+                                                                } else if file.checked {
+                                                                    rt = rt.color(p.text_primary);
+                                                                } else {
+                                                                    rt = rt.strikethrough().color(p.text_muted);
+                                                                }
+                                                                ui.add(egui::Label::new(rt).truncate());
+
+                                                                if is_file_missing {
+                                                                    Frame::NONE
+                                                                        .fill(p.alpha(p.rose, 32))
+                                                                        .stroke(Stroke::new(1.0, p.alpha(p.rose, 90)))
+                                                                        .corner_radius(CornerRadius::same(4))
+                                                                        .inner_margin(Margin::symmetric(
+                                                                            px_i8(5),
+                                                                            px_i8(1),
+                                                                        ))
+                                                                        .show(ui, |ui| {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    t!("inspector_file_missing")
+                                                                                        .as_ref(),
+                                                                                )
+                                                                                .size(px(10.0))
+                                                                                .color(p.rose),
+                                                                            );
+                                                                        });
+                                                                }
+                                                            },
+                                                        );
+                                                    },
+                                                );
                                             });
                                     }
-                                    if any_changed && is_p2p {
-                                        let indices: Vec<usize> = task
-                                            .files
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, f)| f.checked)
-                                            .map(|(i, _)| i)
-                                            .collect();
-                                        bt_file_update = Some((task.id.clone(), indices));
-                                    }
-                                }
-                                if let Some((tid, indices)) = bt_file_update {
-                                    app.runtime.update_bt_only_files(&tid, indices);
-                                }
-                                if let Some(msg) = toast_msg {
-                                    app.toasts.push(msg);
                                 }
                             }
                             InspectorTab::Peers => {

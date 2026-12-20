@@ -33,11 +33,22 @@ impl Default for BatchSpec {
     }
 }
 
-/// Normalize malformed single-slash schemes like `ftp:/host/...` or `https:/host/...`
-/// into standard `scheme://host/...` format.
+/// Normalize malformed single-slash schemes like `ftp:/host/...` or `https:/host/...`,
+/// strip surrounding quotes from Windows "Copy as path", and unwrap `file:///` local paths.
 pub fn normalize_download_url(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
     let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file:///") {
+        let rest = &trimmed["file:///".len()..];
+        let decoded = rest.replace("%20", " ").replace('/', "\\");
+        return decoded;
+    }
     for scheme in ["https", "http", "ftps", "ftp"] {
         let prefix = format!("{scheme}:/");
         if lower.starts_with(&prefix) {
@@ -54,9 +65,10 @@ pub fn normalize_download_url(raw: &str) -> String {
 pub fn detect_protocol(url: &str) -> Option<Protocol> {
     let normalized = normalize_download_url(url);
     let lower = normalized.to_ascii_lowercase();
+    let path_without_query = lower.split(['?', '#']).next().unwrap_or(&lower);
     if lower.starts_with("magnet:") {
         Some(Protocol::Magnet)
-    } else if lower.ends_with(".torrent") {
+    } else if path_without_query.ends_with(".torrent") {
         Some(Protocol::Bt)
     } else if lower.starts_with("ftp://") || lower.starts_with("ftps://") {
         Some(Protocol::Ftp)
@@ -250,6 +262,10 @@ mod tests {
         assert_eq!(detect_protocol("ftp:/a.com/x.tar"), Some(Protocol::Ftp));
         assert_eq!(detect_protocol("magnet:?xt=urn:btih:abc"), Some(Protocol::Magnet));
         assert_eq!(detect_protocol("https://a.com/x.torrent"), Some(Protocol::Bt));
+        assert_eq!(detect_protocol("https://a.com/x.torrent?token=123#top"), Some(Protocol::Bt));
+        assert_eq!(detect_protocol("\"D:\\downloads\\ubuntu.torrent\""), Some(Protocol::Bt));
+        assert_eq!(normalize_download_url("\"D:\\a\\b.torrent\""), "D:\\a\\b.torrent");
+        assert_eq!(normalize_download_url("file:///D:/my%20torrents/a.torrent"), "D:\\my torrents\\a.torrent");
     }
 
     #[test]

@@ -668,7 +668,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                     {
                                         pending_action = Some(RowAction::OpenFolder(task_id.clone()));
                                     }
-                                    if task.proto.is_p2p() && !is_missing {
+                                    let is_partial_bt = task.files.iter().any(|f| !f.checked);
+                                    if task.proto.is_p2p() && !is_missing && !is_partial_bt {
                                         let seed_tip = if task.seeding {
                                             t!("row_stop_seed")
                                         } else {

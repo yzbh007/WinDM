@@ -15,11 +15,12 @@ use windm_engine_http::{
 };
 use windm_platform::{lookup_country_code, play_completion_chime};
 use windm_storage::{
-    StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, move_bt_staging_to_final, prune_empty_temp_dir,
-    remove_file_if_exists,
+    StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, is_safe_rel_path, move_bt_staging_to_final,
+    prune_empty_temp_dir, remove_file_if_exists,
 };
 
 struct RunningTaskControl {
+    run_id: u64,
     pause_tx: watch::Sender<bool>,
     cancel_tx: watch::Sender<bool>,
     last_flushed: std::time::Instant,
@@ -39,10 +40,12 @@ pub enum UrlProbeResult {
 enum RuntimeEvent {
     HttpProgress {
         task_id: String,
+        run_id: u64,
         update: HttpProgressUpdate,
     },
     FtpProgress {
         task_id: String,
+        run_id: u64,
         update: FtpProgressUpdate,
     },
     BtSnapshot {
@@ -58,6 +61,7 @@ enum RuntimeEvent {
     DhtNodes(u32),
     Completed {
         task_id: String,
+        run_id: u64,
         total_bytes: u64,
         negotiated_proto: String,
     },
@@ -70,9 +74,11 @@ enum RuntimeEvent {
     },
     Paused {
         task_id: String,
+        run_id: u64,
     },
     Failed {
         task_id: String,
+        run_id: u64,
         error: String,
     },
     Toast(String),
@@ -92,6 +98,9 @@ pub struct EngineRuntime {
     probe_tx: mpsc::Sender<(u64, String, Result<UrlProbeResult, String>)>,
     probe_rx: mpsc::Receiver<(u64, String, Result<UrlProbeResult, String>)>,
     next_id_seq: u64,
+    next_run_id: u64,
+    active_io_workers: Arc<std::sync::atomic::AtomicUsize>,
+    io_worker_done: Arc<tokio::sync::Notify>,
 }
 
 impl EngineRuntime {
@@ -106,9 +115,17 @@ impl EngineRuntime {
             .build()
             .expect("failed to start tokio runtime");
 
-        let db = StorageDb::open(&default_db_path())
-            .or_else(|_| StorageDb::open_in_memory())
-            .expect("failed to open sqlite db");
+        let db_path = default_db_path();
+        let db = match StorageDb::open(&db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                eprintln!(
+                    "[WinDM] Failed to open SQLite DB at {}: {e}. Falling back to in-memory DB.",
+                    db_path.display()
+                );
+                StorageDb::open_in_memory().expect("failed to open sqlite db")
+            }
+        };
 
         let (event_tx, event_rx) = mpsc::channel();
         let (probe_tx, probe_rx) = mpsc::channel();
@@ -131,7 +148,22 @@ impl EngineRuntime {
             probe_tx,
             probe_rx,
             next_id_seq: now_seq,
+            next_run_id: 1,
+            active_io_workers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            io_worker_done: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    fn alloc_run_id(&mut self) -> u64 {
+        let id = self.next_run_id;
+        self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// Returns `true` when `task_id` currently has a newer running worker than `run_id`.
+    /// If no worker is currently registered (e.g. just paused), events are still allowed.
+    fn is_stale_run(&self, task_id: &str, run_id: u64) -> bool {
+        self.running.get(task_id).is_some_and(|ctrl| ctrl.run_id != run_id)
     }
 
     pub fn next_task_id(&mut self) -> String {
@@ -182,10 +214,6 @@ impl EngineRuntime {
 
     pub fn save_tasks(&self, tasks: &[Task]) {
         let _ = self.db.save_tasks_snapshot(tasks);
-    }
-
-    pub fn is_running(&self, task_id: &str) -> bool {
-        self.running.contains_key(task_id)
     }
 
     pub fn active_count(&self) -> usize {
@@ -241,6 +269,84 @@ impl EngineRuntime {
                 let _ = bt.pause(&tid).await;
             }
         });
+    }
+
+    /// Signal all running tasks to pause, wait up to `timeout` for HTTP/FTP workers to flush
+    /// their write buffers, and drain final durable progress events into `tasks`.
+    pub fn pause_all_and_wait(&mut self, tasks: &mut [Task], timeout: std::time::Duration) {
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        for id in ids {
+            self.pause_task(&id);
+        }
+        let active = Arc::clone(&self.active_io_workers);
+        let notify = Arc::clone(&self.io_worker_done);
+        self.rt.block_on(async move {
+            let _ = tokio::time::timeout(timeout, async move {
+                loop {
+                    let notified = notify.notified();
+                    if active.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                        break;
+                    }
+                    notified.await;
+                }
+            })
+            .await;
+        });
+
+        // Drain final durable segment snapshots emitted right before worker exit.
+        while let Ok(ev) = self.event_rx.try_recv() {
+            match ev {
+                RuntimeEvent::HttpProgress {
+                    task_id,
+                    run_id,
+                    update,
+                } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.total_bytes = update.total_bytes;
+                        t.downloaded_bytes = update.downloaded_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = 0.0;
+                        t.segments = update.segments;
+                        t.connections.clear();
+                    }
+                }
+                RuntimeEvent::FtpProgress {
+                    task_id,
+                    run_id,
+                    update,
+                } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        t.total_bytes = update.total_bytes;
+                        t.downloaded_bytes = update.downloaded_bytes;
+                        t.sync_mb_from_bytes();
+                        t.down_speed = 0.0;
+                        t.segments = update.segments;
+                        t.connections.clear();
+                    }
+                }
+                RuntimeEvent::Paused { task_id, run_id } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
+                    let delta = self.take_elapsed_ms(&task_id);
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        Self::apply_elapsed_ms(t, delta);
+                        if t.status == TaskStatus::Active {
+                            t.status = TaskStatus::Paused;
+                        }
+                        t.down_speed = 0.0;
+                        t.connections.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn cancel_and_cleanup(&mut self, task: &Task, download_dir: &str) {
@@ -498,11 +604,13 @@ impl EngineRuntime {
     }
 
     fn spawn_http_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let run_id = self.alloc_run_id();
         let (pause_tx, pause_rx) = watch::channel(false);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running.insert(
             task.id.clone(),
             RunningTaskControl {
+                run_id,
                 pause_tx,
                 cancel_tx,
                 last_flushed: std::time::Instant::now(),
@@ -539,12 +647,25 @@ impl EngineRuntime {
         let tx = self.event_tx.clone();
         let tx_prog = self.event_tx.clone();
         let rate_limiter = Arc::clone(&self.rate_limiter);
+        let active_io = Arc::clone(&self.active_io_workers);
+        let io_done = Arc::clone(&self.io_worker_done);
+        active_io.fetch_add(1, std::sync::atomic::Ordering::Release);
 
         self.rt.spawn(async move {
+            struct WorkerGuard(Arc<std::sync::atomic::AtomicUsize>, Arc<tokio::sync::Notify>);
+            impl Drop for WorkerGuard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                    self.1.notify_waiters();
+                }
+            }
+            let _guard = WorkerGuard(active_io, io_done);
+
             let tid_for_cb = task_id.clone();
             let res = download_http_task(req, rate_limiter, cancel_rx, pause_rx, move |update| {
                 let _ = tx_prog.send(RuntimeEvent::HttpProgress {
                     task_id: tid_for_cb.clone(),
+                    run_id,
                     update,
                 });
             })
@@ -554,17 +675,19 @@ impl EngineRuntime {
                 Ok(outcome) => {
                     let _ = tx.send(RuntimeEvent::Completed {
                         task_id,
+                        run_id,
                         total_bytes: outcome.total_bytes,
                         negotiated_proto: outcome.negotiated_proto,
                     });
                 }
                 Err(HttpEngineError::Paused) => {
-                    let _ = tx.send(RuntimeEvent::Paused { task_id });
+                    let _ = tx.send(RuntimeEvent::Paused { task_id, run_id });
                 }
                 Err(HttpEngineError::Cancelled) => {}
                 Err(e) => {
                     let _ = tx.send(RuntimeEvent::Failed {
                         task_id,
+                        run_id,
                         error: e.to_string(),
                     });
                 }
@@ -573,11 +696,13 @@ impl EngineRuntime {
     }
 
     fn spawn_ftp_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let run_id = self.alloc_run_id();
         let (pause_tx, pause_rx) = watch::channel(false);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running.insert(
             task.id.clone(),
             RunningTaskControl {
+                run_id,
                 pause_tx,
                 cancel_tx,
                 last_flushed: std::time::Instant::now(),
@@ -603,12 +728,25 @@ impl EngineRuntime {
         let tx = self.event_tx.clone();
         let tx_prog = self.event_tx.clone();
         let rate_limiter = Arc::clone(&self.rate_limiter);
+        let active_io = Arc::clone(&self.active_io_workers);
+        let io_done = Arc::clone(&self.io_worker_done);
+        active_io.fetch_add(1, std::sync::atomic::Ordering::Release);
 
         self.rt.spawn(async move {
+            struct WorkerGuard(Arc<std::sync::atomic::AtomicUsize>, Arc<tokio::sync::Notify>);
+            impl Drop for WorkerGuard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                    self.1.notify_waiters();
+                }
+            }
+            let _guard = WorkerGuard(active_io, io_done);
+
             let tid_for_cb = task_id.clone();
             let res = download_ftp_task(req, rate_limiter, cancel_rx, pause_rx, move |update| {
                 let _ = tx_prog.send(RuntimeEvent::FtpProgress {
                     task_id: tid_for_cb.clone(),
+                    run_id,
                     update,
                 });
             })
@@ -618,17 +756,19 @@ impl EngineRuntime {
                 Ok(outcome) => {
                     let _ = tx.send(RuntimeEvent::Completed {
                         task_id,
+                        run_id,
                         total_bytes: outcome.total_bytes,
                         negotiated_proto: outcome.negotiated_proto,
                     });
                 }
                 Err(FtpEngineError::Paused) => {
-                    let _ = tx.send(RuntimeEvent::Paused { task_id });
+                    let _ = tx.send(RuntimeEvent::Paused { task_id, run_id });
                 }
                 Err(FtpEngineError::Cancelled) => {}
                 Err(e) => {
                     let _ = tx.send(RuntimeEvent::Failed {
                         task_id,
+                        run_id,
                         error: e.to_string(),
                     });
                 }
@@ -637,11 +777,13 @@ impl EngineRuntime {
     }
 
     fn spawn_bt_worker(&mut self, task: &Task, settings: &AppSettings) {
+        let run_id = self.alloc_run_id();
         let (pause_tx, _pause_rx) = watch::channel(false);
         let (cancel_tx, _cancel_rx) = watch::channel(false);
         self.running.insert(
             task.id.clone(),
             RunningTaskControl {
+                run_id,
                 pause_tx,
                 cancel_tx,
                 last_flushed: std::time::Instant::now(),
@@ -676,6 +818,7 @@ impl EngineRuntime {
                 Err(e) => {
                     let _ = tx.send(RuntimeEvent::Failed {
                         task_id,
+                        run_id,
                         error: e.to_string(),
                     });
                     return;
@@ -703,6 +846,7 @@ impl EngineRuntime {
             if let Err(e) = bt.start_or_resume(&task_id, &source, staging_dir, only_files).await {
                 let _ = tx.send(RuntimeEvent::Failed {
                     task_id,
+                    run_id,
                     error: e.to_string(),
                 });
             }
@@ -722,7 +866,14 @@ impl EngineRuntime {
 
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
-                RuntimeEvent::HttpProgress { task_id, update } => {
+                RuntimeEvent::HttpProgress {
+                    task_id,
+                    run_id,
+                    update,
+                } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         t.total_bytes = update.total_bytes;
                         t.downloaded_bytes = update.downloaded_bytes;
@@ -755,7 +906,14 @@ impl EngineRuntime {
                         }
                     }
                 }
-                RuntimeEvent::FtpProgress { task_id, update } => {
+                RuntimeEvent::FtpProgress {
+                    task_id,
+                    run_id,
+                    update,
+                } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         t.total_bytes = update.total_bytes;
                         t.downloaded_bytes = update.downloaded_bytes;
@@ -801,9 +959,12 @@ impl EngineRuntime {
                             && !real_name.is_empty()
                         {
                             if t.status != TaskStatus::Completed {
-                                let clean_real = windm_core::strip_magnet_suffix(&real_name);
-                                let final_base = t.base_download_dir(&settings.download_dir);
-                                t.path = final_base.join(&clean_real).to_string_lossy().into_owned();
+                                let clean_real =
+                                    windm_core::sanitize_filename(&windm_core::strip_magnet_suffix(&real_name));
+                                if !clean_real.is_empty() && is_safe_rel_path(&clean_real) {
+                                    let final_base = t.base_download_dir(&settings.download_dir);
+                                    t.path = final_base.join(&clean_real).to_string_lossy().into_owned();
+                                }
                             }
                             t.name = real_name;
                         }
@@ -1008,9 +1169,13 @@ impl EngineRuntime {
                 }
                 RuntimeEvent::Completed {
                     task_id,
+                    run_id,
                     total_bytes,
                     negotiated_proto,
                 } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
                     let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         Self::apply_elapsed_ms(t, delta);
@@ -1051,7 +1216,10 @@ impl EngineRuntime {
                         t.hash_algo = rust_i18n::t!("hash_unverified").into_owned();
                     }
                 }
-                RuntimeEvent::Paused { task_id } => {
+                RuntimeEvent::Paused { task_id, run_id } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
                     let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         Self::apply_elapsed_ms(t, delta);
@@ -1064,7 +1232,10 @@ impl EngineRuntime {
                     need_reconcile = true;
                     need_save = true;
                 }
-                RuntimeEvent::Failed { task_id, error } => {
+                RuntimeEvent::Failed { task_id, run_id, error } => {
+                    if self.is_stale_run(&task_id, run_id) {
+                        continue;
+                    }
                     let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         Self::apply_elapsed_ms(t, delta);
@@ -1250,6 +1421,7 @@ async fn prune_empty_parents(mut dir: PathBuf, stop_at: &Path) {
 
 /// Safely remove local files belonging to a BT/Magnet task (used as a fallback when
 /// the task's in-memory `librqbit` handle no longer exists, e.g. after app restart).
+/// Never blindly calls `remove_dir_all` on directories that may contain pre-existing user files.
 async fn cleanup_bt_local_files(task_path: &str, file_names: &[String], download_root: &str) {
     let target = PathBuf::from(task_path);
     let root = PathBuf::from(download_root);
@@ -1260,19 +1432,21 @@ async fn cleanup_bt_local_files(task_path: &str, file_names: &[String], download
     }
 
     if target.is_dir() {
-        if !same_dir_path(&target, &root) {
-            // Dedicated torrent subfolder: remove its files and then remove the folder itself
-            let _ = tokio::fs::remove_dir_all(&target).await;
-            return;
-        }
-        // `target` is the shared download root itself (multi-file torrent with common top folder):
-        // delete only this task's files and prune empty subdirectories below `root`.
+        // Delete only tracked relative files that stay strictly inside `target`,
+        // then prune empty subdirectories up to `root`.
         for rel in file_names {
+            if !is_safe_rel_path(rel) {
+                continue;
+            }
             let p = target.join(rel);
             remove_file_if_exists(p.clone()).await;
             if let Some(parent) = p.parent() {
                 prune_empty_parents(parent.to_path_buf(), &root).await;
             }
+        }
+        if !same_dir_path(&target, &root) {
+            // Only remove the task directory if it is now completely empty.
+            let _ = tokio::fs::remove_dir(&target).await;
         }
         return;
     }
@@ -1285,6 +1459,9 @@ async fn cleanup_bt_local_files(task_path: &str, file_names: &[String], download
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root.clone());
     for rel in file_names {
+        if !is_safe_rel_path(rel) {
+            continue;
+        }
         let p = base.join(rel);
         remove_file_if_exists(p.clone()).await;
         if let Some(parent) = p.parent() {

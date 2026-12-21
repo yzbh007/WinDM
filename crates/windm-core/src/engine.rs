@@ -74,8 +74,7 @@ impl Task {
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("Torrent_{id}"))
         } else {
-            crate::filename::extract_filename_from_url(raw_url)
-                .unwrap_or_else(|| format!("download_{id}.bin"))
+            crate::filename::extract_filename_from_url(raw_url).unwrap_or_else(|| format!("download_{id}.bin"))
         };
 
         let sanitized_name = crate::filename::sanitize_filename(&name);
@@ -688,8 +687,7 @@ impl MockEngine {
         let name = if proto == Protocol::Magnet {
             extract_magnet_dn(raw).unwrap_or_else(|| format!("Magnet_Resource_{}", 1000 + (self.rng.next_u64() % 9000)))
         } else {
-            crate::filename::extract_filename_from_url(raw)
-                .unwrap_or_else(|| "Download_Asset.bin".to_string())
+            crate::filename::extract_filename_from_url(raw).unwrap_or_else(|| "Download_Asset.bin".to_string())
         };
 
         let total_mb = if proto == Protocol::Magnet { 1850.0 } else { 960.0 };

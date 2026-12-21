@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -7,6 +8,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use http_body_util::Empty;
 use hyper::body::Incoming;
+use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -38,7 +40,35 @@ impl ProxyConfig {
     pub fn is_active(&self) -> bool {
         matches!(self.mode, ProxyMode::Http | ProxyMode::Socks5) && !self.host.is_empty()
     }
+
+    fn pool_key(&self) -> String {
+        if !self.is_active() {
+            return String::new();
+        }
+        format!("{:?}:{}:{}", self.mode, self.host.to_ascii_lowercase(), self.port)
+    }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct H2PoolKey {
+    host: String,
+    port: u16,
+    proxy: String,
+}
+
+#[derive(Clone)]
+struct CachedH2 {
+    sender: http2::SendRequest<Empty<Bytes>>,
+    peer_addr: String,
+    tcp_rtt_ms: u64,
+}
+
+fn h2_pool() -> &'static Mutex<HashMap<H2PoolKey, CachedH2>> {
+    static POOL: OnceLock<Mutex<HashMap<H2PoolKey, CachedH2>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[allow(deprecated)]
 pub fn shared_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
@@ -275,10 +305,13 @@ pub async fn send_hyper_request(
     proxy: &ProxyConfig,
 ) -> Result<OpenedResponse, String> {
     let mut current_url = initial_url.to_string();
+    let mut current_method = method;
+    let mut headers = extra_headers.clone();
 
     for _hop in 0..10 {
         let parsed = Url::parse(&current_url).map_err(|e| format!("Invalid URL: {e}"))?;
-        let is_https = parsed.scheme() == "https";
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        let is_https = scheme == "https";
         let host = parsed
             .host_str()
             .ok_or_else(|| "URL missing host".to_string())?
@@ -301,68 +334,123 @@ pub async fn send_hyper_request(
             host.clone()
         };
 
-        let mut req_builder = Request::builder()
-            .method(method.clone())
-            .uri(uri)
-            .header(http::header::HOST, &host_header)
-            .header(http::header::USER_AGENT, "WinDM/0.1 (Windows NT 10.0; x64)")
-            .header(http::header::ACCEPT, "*/*");
+        let build_req = || -> Result<Request<Empty<Bytes>>, String> {
+            let mut req_builder = Request::builder()
+                .method(current_method.clone())
+                .uri(uri.clone())
+                .header(http::header::HOST, &host_header)
+                .header(http::header::USER_AGENT, "WinDM/0.1 (Windows NT 10.0; x64)")
+                .header(http::header::ACCEPT, "*/*");
+            for (k, v) in &headers {
+                req_builder = req_builder.header(k, v);
+            }
+            req_builder
+                .body(Empty::<Bytes>::new())
+                .map_err(|e| format!("Failed to build request: {e}"))
+        };
 
-        for (k, v) in extra_headers {
-            req_builder = req_builder.header(k, v);
-        }
+        let pool_key = H2PoolKey {
+            host: host.to_ascii_lowercase(),
+            port,
+            proxy: proxy.pool_key(),
+        };
 
-        let req = req_builder
-            .body(Empty::<Bytes>::new())
-            .map_err(|e| format!("Failed to build request: {e}"))?;
+        // Fast path: reuse cached multiplexed HTTP/2 connection (P-01)
+        let (resp, proto_label, peer_addr, tcp_rtt_ms) = if is_https {
+            let cached = h2_pool().lock().ok().and_then(|mut map| {
+                let entry = map.get(&pool_key)?.clone();
+                if entry.sender.is_closed() {
+                    map.remove(&pool_key);
+                    None
+                } else {
+                    Some(entry)
+                }
+            });
 
-        let (tcp, peer_addr, tcp_rtt_ms) = connect_tcp(&host, port, proxy).await?;
+            let mut reused_resp = None;
+            if let Some(mut entry) = cached {
+                let req = build_req()?;
+                match tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, entry.sender.send_request(req)).await {
+                    Ok(Ok(r)) => {
+                        reused_resp = Some((r, "HTTP/2", entry.peer_addr, entry.tcp_rtt_ms));
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if let Ok(mut map) = h2_pool().lock() {
+                            map.remove(&pool_key);
+                        }
+                    }
+                }
+            }
 
-        let (resp, proto_label) = if is_https {
-            let connector = TlsConnector::from(default_h2_tls_config());
-            let server_name = ServerName::try_from(host.clone()).map_err(|_| format!("Invalid TLS host: {host}"))?;
-            let buffered_tcp = tokio::io::BufReader::with_capacity(256 * 1024, tcp);
-            let tls_stream =
-                tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, buffered_tcp))
-                    .await
-                    .map_err(|_| "TLS handshake timed out".to_string())?
-                    .map_err(|e| format!("TLS handshake failed: {e}"))?;
-
-            let negotiated_h2 = tls_stream.get_ref().1.alpn_protocol().is_some_and(|p| p == b"h2");
-
-            if negotiated_h2 {
-                let io = TokioIo::new(tls_stream);
-                let (mut sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
-                    .initial_stream_window_size(4 * 1024 * 1024)
-                    .initial_connection_window_size(16 * 1024 * 1024)
-                    .handshake(io)
-                    .await
-                    .map_err(|e| format!("HTTP/2 handshake failed: {e}"))?;
-                tokio::spawn(async move {
-                    let _ = conn.await;
-                });
-                let resp = sender
-                    .send_request(req)
-                    .await
-                    .map_err(|e| format!("HTTP/2 request failed: {e}"))?;
-                (resp, "HTTP/2")
+            if let Some(hit) = reused_resp {
+                hit
             } else {
-                let io = TokioIo::new(tls_stream);
-                let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-                    .max_buf_size(1024 * 1024)
-                    .handshake(io)
-                    .await
-                    .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
-                tokio::spawn(async move {
-                    let _ = conn.await;
-                });
-                let resp = sender
-                    .send_request(req)
-                    .await
-                    .map_err(|e| format!("HTTP/1.1 request failed: {e}"))?;
-                (resp, "HTTP/1.1")
+                let req = build_req()?;
+                let (tcp, peer_addr, tcp_rtt_ms) = connect_tcp(&host, port, proxy).await?;
+                let connector = TlsConnector::from(default_h2_tls_config());
+                let server_name =
+                    ServerName::try_from(host.clone()).map_err(|_| format!("Invalid TLS host: {host}"))?;
+                let buffered_tcp = tokio::io::BufReader::with_capacity(256 * 1024, tcp);
+                let tls_stream =
+                    tokio::time::timeout(Duration::from_secs(15), connector.connect(server_name, buffered_tcp))
+                        .await
+                        .map_err(|_| "TLS handshake timed out".to_string())?
+                        .map_err(|e| format!("TLS handshake failed: {e}"))?;
+
+                let negotiated_h2 = tls_stream.get_ref().1.alpn_protocol().is_some_and(|p| p == b"h2");
+
+                if negotiated_h2 {
+                    let io = TokioIo::new(tls_stream);
+                    let (mut sender, conn) = http2::Builder::new(TokioExecutor::new())
+                        .initial_stream_window_size(4 * 1024 * 1024)
+                        .initial_connection_window_size(16 * 1024 * 1024)
+                        .handshake(io)
+                        .await
+                        .map_err(|e| format!("HTTP/2 handshake failed: {e}"))?;
+                    let cleanup_key = pool_key.clone();
+                    tokio::spawn(async move {
+                        let _ = conn.await;
+                        if let Ok(mut map) = h2_pool().lock()
+                            && map.get(&cleanup_key).is_some_and(|c| c.sender.is_closed())
+                        {
+                            map.remove(&cleanup_key);
+                        }
+                    });
+                    if let Ok(mut map) = h2_pool().lock() {
+                        map.insert(
+                            pool_key.clone(),
+                            CachedH2 {
+                                sender: sender.clone(),
+                                peer_addr: peer_addr.clone(),
+                                tcp_rtt_ms,
+                            },
+                        );
+                    }
+                    let resp = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(req))
+                        .await
+                        .map_err(|_| "HTTP/2 response headers timed out".to_string())?
+                        .map_err(|e| format!("HTTP/2 request failed: {e}"))?;
+                    (resp, "HTTP/2", peer_addr, tcp_rtt_ms)
+                } else {
+                    let io = TokioIo::new(tls_stream);
+                    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+                        .max_buf_size(1024 * 1024)
+                        .handshake(io)
+                        .await
+                        .map_err(|e| format!("HTTP/1.1 handshake failed: {e}"))?;
+                    tokio::spawn(async move {
+                        let _ = conn.await;
+                    });
+                    let resp = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(req))
+                        .await
+                        .map_err(|_| "HTTP/1.1 response headers timed out".to_string())?
+                        .map_err(|e| format!("HTTP/1.1 request failed: {e}"))?;
+                    (resp, "HTTP/1.1", peer_addr, tcp_rtt_ms)
+                }
             }
         } else {
+            let req = build_req()?;
+            let (tcp, peer_addr, tcp_rtt_ms) = connect_tcp(&host, port, proxy).await?;
             let io = TokioIo::new(tcp);
             let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
                 .max_buf_size(1024 * 1024)
@@ -372,11 +460,11 @@ pub async fn send_hyper_request(
             tokio::spawn(async move {
                 let _ = conn.await;
             });
-            let resp = sender
-                .send_request(req)
+            let resp = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(req))
                 .await
+                .map_err(|_| "HTTP/1.1 response headers timed out".to_string())?
                 .map_err(|e| format!("HTTP/1.1 request failed: {e}"))?;
-            (resp, "HTTP/1.1")
+            (resp, "HTTP/1.1", peer_addr, tcp_rtt_ms)
         };
 
         let status = resp.status();
@@ -389,10 +477,29 @@ pub async fn send_hyper_request(
                 | StatusCode::PERMANENT_REDIRECT
         ) && let Some(loc) = resp.headers().get(http::header::LOCATION).and_then(|v| v.to_str().ok())
         {
-            current_url = parsed
+            let next_url = parsed
                 .join(loc)
                 .map(|u| u.to_string())
                 .unwrap_or_else(|_| loc.to_string());
+            let same_origin = Url::parse(&next_url).ok().is_some_and(|next| {
+                let next_scheme = next.scheme().to_ascii_lowercase();
+                let next_is_https = next_scheme == "https";
+                let next_host = next.host_str().unwrap_or("");
+                let next_port = next
+                    .port_or_known_default()
+                    .unwrap_or(if next_is_https { 443 } else { 80 });
+                next_scheme == scheme && next_host.eq_ignore_ascii_case(&host) && next_port == port
+            });
+            // Strip sensitive headers on cross-origin redirect (S-01)
+            if !same_origin {
+                headers.remove(http::header::AUTHORIZATION);
+                headers.remove(http::header::COOKIE);
+                headers.remove(http::header::PROXY_AUTHORIZATION);
+            }
+            if status == StatusCode::SEE_OTHER && current_method != Method::HEAD {
+                current_method = Method::GET;
+            }
+            current_url = next_url;
             continue;
         }
 

@@ -1,9 +1,11 @@
 /// Sanitize a candidate filename for Windows filesystems.
 /// Strips directory components to prevent path traversal, replaces illegal
-/// characters and control characters with `_`, and rejects empty / `.` / `..`.
+/// characters and control characters with `_`, prefixes Windows reserved device
+/// names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`), and caps length.
 pub fn sanitize_filename(raw: &str) -> String {
     let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or("").trim();
-    base.chars()
+    let mut name = base
+        .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
@@ -11,7 +13,64 @@ pub fn sanitize_filename(raw: &str) -> String {
         })
         .collect::<String>()
         .trim_end_matches(['.', ' '])
-        .to_string()
+        .to_string();
+
+    if name.is_empty() {
+        return name;
+    }
+
+    // Prefix Windows reserved device names (case-insensitive, ignoring extension)
+    let stem = name.split('.').next().unwrap_or("");
+    if is_windows_reserved_name(stem) {
+        name.insert(0, '_');
+    }
+
+    // Cap filename length to 200 characters while preserving extension
+    const MAX_FILENAME_CHARS: usize = 200;
+    if name.chars().count() > MAX_FILENAME_CHARS {
+        if let Some(dot_idx) = name.rfind('.')
+            && dot_idx > 0
+            && name.len() - dot_idx <= 16
+        {
+            let ext = &name[dot_idx..];
+            let keep_stem_chars = MAX_FILENAME_CHARS.saturating_sub(ext.chars().count());
+            let stem_trunc: String = name[..dot_idx].chars().take(keep_stem_chars).collect();
+            name = format!("{stem_trunc}{ext}");
+        } else {
+            name = name.chars().take(MAX_FILENAME_CHARS).collect();
+        }
+    }
+
+    name
+}
+
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Percent-decode a string without turning `+` into space (for URL paths and RFC 5987 values).
@@ -140,11 +199,7 @@ pub fn extract_filename_from_url(raw_url: &str) -> Option<String> {
     let seg = path_part.split(['/', '\\']).rfind(|s| !s.is_empty())?;
     let decoded = percent_decode_path(seg);
     let sanitized = sanitize_filename(&decoded);
-    if sanitized.is_empty() {
-        None
-    } else {
-        Some(sanitized)
-    }
+    if sanitized.is_empty() { None } else { Some(sanitized) }
 }
 
 #[cfg(test)]
@@ -178,10 +233,7 @@ mod tests {
     #[test]
     fn falls_back_to_percent_decoded_path_segment() {
         let url = "https://example.com/files/my%20model+v1.gguf?token=xyz#top";
-        assert_eq!(
-            extract_filename_from_url(url).as_deref(),
-            Some("my model+v1.gguf")
-        );
+        assert_eq!(extract_filename_from_url(url).as_deref(), Some("my model+v1.gguf"));
     }
 
     #[test]

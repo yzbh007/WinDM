@@ -1,7 +1,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -14,6 +15,9 @@ pub struct CoalescedFileWriter {
     file: Arc<File>,
     buffer: Mutex<CoalesceBuffer>,
     max_buffer_bytes: usize,
+    /// Sorted, merged half-open byte intervals `[start, end)` known to be written to OS via `write_all_at`.
+    durable_ranges: Arc<StdMutex<Vec<(u64, u64)>>>,
+    last_flush: Arc<StdMutex<Instant>>,
 }
 
 struct CoalesceBuffer {
@@ -65,7 +69,65 @@ impl CoalescedFileWriter {
                 buffered_bytes: 0,
             }),
             max_buffer_bytes,
+            durable_ranges: Arc::new(StdMutex::new(Vec::new())),
+            last_flush: Arc::new(StdMutex::new(Instant::now())),
         })
+    }
+
+    /// Record a half-open byte interval `[start, end)` as already durable on disk (e.g. from prior resumed state).
+    pub fn mark_durable(&self, start: u64, end_exclusive: u64) {
+        if end_exclusive <= start {
+            return;
+        }
+        if let Ok(mut ranges) = self.durable_ranges.lock() {
+            merge_interval(&mut ranges, start, end_exclusive);
+        }
+    }
+
+    /// Return the length of the contiguous durable byte prefix starting at `seg_start`
+    /// up to `seg_end_inclusive` (inclusive; `u64::MAX` means unbounded).
+    pub fn durable_prefix_len(&self, seg_start: u64, seg_end_inclusive: u64) -> u64 {
+        let Ok(ranges) = self.durable_ranges.lock() else {
+            return 0;
+        };
+        let limit = if seg_end_inclusive == u64::MAX {
+            u64::MAX
+        } else {
+            seg_end_inclusive.saturating_add(1)
+        };
+        for &(s, e) in ranges.iter() {
+            if e <= seg_start {
+                continue;
+            }
+            if s > seg_start {
+                return 0;
+            }
+            // s <= seg_start < e
+            return e.min(limit).saturating_sub(seg_start);
+        }
+        0
+    }
+
+    /// Flush buffered chunks only if non-empty and `max_age` has elapsed since the last flush.
+    /// Returns `Ok(true)` if a flush was executed.
+    pub async fn flush_if_stale(&self, max_age: Duration) -> io::Result<bool> {
+        let stale = self.last_flush.lock().map(|t| t.elapsed() >= max_age).unwrap_or(false);
+        if !stale {
+            return Ok(false);
+        }
+        let chunks = {
+            let mut guard = self.buffer.lock().await;
+            if guard.chunks.is_empty() {
+                if let Ok(mut t) = self.last_flush.lock() {
+                    *t = Instant::now();
+                }
+                return Ok(false);
+            }
+            guard.buffered_bytes = 0;
+            std::mem::take(&mut guard.chunks)
+        };
+        self.flush_chunks(chunks).await?;
+        Ok(true)
     }
 
     /// Queue a zero-copy `Bytes` chunk at `offset`. Automatically flushes coalesced runs when buffer fills.
@@ -106,12 +168,15 @@ impl CoalescedFileWriter {
 
     async fn flush_chunks(&self, mut chunks: Vec<(u64, Bytes)>) -> io::Result<()> {
         let file = Arc::clone(&self.file);
+        let durable_ranges = Arc::clone(&self.durable_ranges);
+        let last_flush = Arc::clone(&self.last_flush);
         tokio::task::spawn_blocking(move || {
             // Sort by file offset so sequential disk writes coalesce into large contiguous I/O ops
             chunks.sort_by_key(|(off, _)| *off);
 
             let mut run_offset: Option<u64> = None;
             let mut run_buf: Vec<u8> = Vec::new();
+            let mut written_intervals: Vec<(u64, u64)> = Vec::new();
             const MAX_COALESCED_RUN: usize = 4 * 1024 * 1024; // 4 MB per syscall write
 
             for (off, data) in chunks {
@@ -123,6 +188,7 @@ impl CoalescedFileWriter {
                     }
                     Some(start) => {
                         write_all_at(&file, start, &run_buf)?;
+                        written_intervals.push((start, start.saturating_add(run_buf.len() as u64)));
                         run_buf.clear();
                         run_offset = Some(off);
                         run_buf.extend_from_slice(&data);
@@ -137,6 +203,18 @@ impl CoalescedFileWriter {
                 && !run_buf.is_empty()
             {
                 write_all_at(&file, start, &run_buf)?;
+                written_intervals.push((start, start.saturating_add(run_buf.len() as u64)));
+            }
+
+            if !written_intervals.is_empty()
+                && let Ok(mut ranges) = durable_ranges.lock()
+            {
+                for (s, e) in written_intervals {
+                    merge_interval(&mut ranges, s, e);
+                }
+            }
+            if let Ok(mut t) = last_flush.lock() {
+                *t = Instant::now();
             }
             Ok(())
         })
@@ -144,7 +222,7 @@ impl CoalescedFileWriter {
         .map_err(io::Error::other)?
     }
 
-    /// Flush, close, and rename `.part` to final destination.
+    /// Flush, sync, close, and rename `.part` to final destination.
     pub async fn finalize(self, final_path: impl AsRef<Path>) -> io::Result<()> {
         self.flush().await?;
         let part_path = self.part_path;
@@ -152,6 +230,7 @@ impl CoalescedFileWriter {
         let file = self.file;
 
         tokio::task::spawn_blocking(move || {
+            let _ = file.sync_data();
             drop(file);
 
             if let Some(parent) = final_path.parent()
@@ -159,9 +238,7 @@ impl CoalescedFileWriter {
             {
                 std::fs::create_dir_all(parent)?;
             }
-            if final_path.exists() {
-                std::fs::remove_file(&final_path)?;
-            }
+            // Atomic replacement via `rename` (uses MoveFileExW + MOVEFILE_REPLACE_EXISTING on Windows)
             std::fs::rename(&part_path, &final_path)?;
             prune_empty_temp_dir(&part_path);
             Ok(())
@@ -169,6 +246,31 @@ impl CoalescedFileWriter {
         .await
         .map_err(io::Error::other)?
     }
+}
+
+/// Insert and coalesce half-open interval `[start, end)` into a sorted, non-overlapping slice.
+fn merge_interval(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    if end <= start {
+        return;
+    }
+    let idx = ranges.partition_point(|&(s, _)| s <= start);
+    let mut new_start = start;
+    let mut new_end = end;
+    let mut merge_from = idx;
+
+    if idx > 0 && ranges[idx - 1].1 >= start {
+        merge_from = idx - 1;
+        new_start = ranges[idx - 1].0;
+        new_end = new_end.max(ranges[idx - 1].1);
+    }
+
+    let mut merge_to = idx;
+    while merge_to < ranges.len() && ranges[merge_to].0 <= new_end {
+        new_end = new_end.max(ranges[merge_to].1);
+        merge_to += 1;
+    }
+
+    ranges.splice(merge_from..merge_to, std::iter::once((new_start, new_end)));
 }
 
 pub async fn compute_sha256_file(path: PathBuf) -> io::Result<String> {
@@ -206,27 +308,36 @@ pub async fn remove_file_if_exists(path: PathBuf) {
     .await;
 }
 
-/// Move a completed `.part` file to `final_path`, falling back to copy+delete across drives.
+/// Move a completed `.part` file to `final_path`, falling back to copy+delete ONLY across drives.
 pub fn move_part_to_final(part_path: &Path, final_path: &Path) -> io::Result<()> {
     if let Some(parent) = final_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    if final_path.exists() {
-        std::fs::remove_file(final_path)?;
-    }
     match std::fs::rename(part_path, final_path) {
         Ok(()) => {
             prune_empty_temp_dir(part_path);
             Ok(())
         }
-        Err(_) => {
+        Err(e) if is_cross_device_error(&e) => {
             std::fs::copy(part_path, final_path)?;
             let _ = std::fs::remove_file(part_path);
             prune_empty_temp_dir(part_path);
             Ok(())
         }
+        Err(e) => Err(e),
+    }
+}
+
+fn is_cross_device_error(e: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        e.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+    #[cfg(not(windows))]
+    {
+        e.raw_os_error() == Some(18) // EXDEV
     }
 }
 
@@ -237,6 +348,30 @@ pub fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
         hide_dir_if_windows(&tmp_root);
     }
     Ok(())
+}
+
+/// Validate that a relative path from untrusted torrent/magnet metadata contains
+/// only normal path components (no `..`, `.`, root `/`, drive prefix, or UNC).
+pub fn is_safe_rel_path(rel: &str) -> bool {
+    use std::path::Component;
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    let mut has_normal = false;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(s) => {
+                if s.is_empty() {
+                    return false;
+                }
+                has_normal = true;
+            }
+            _ => return false,
+        }
+    }
+    has_normal
 }
 
 /// Remove empty directories walking upward from `path_inside_tmp` up to and including `.windm_tmp`.
@@ -343,6 +478,9 @@ pub fn move_bt_staging_to_final(
         };
 
         for rel in selected {
+            if !is_safe_rel_path(rel) {
+                continue;
+            }
             let src = resolved_staging_dir.join(rel);
             if !src.exists() {
                 continue;
@@ -455,13 +593,20 @@ pub fn move_bt_staging_to_final(
                 match policy {
                     FileConflictPolicy::Overwrite => {
                         if dst.is_dir() {
-                            std::fs::remove_dir_all(&dst)?;
+                            // Never recursively delete a pre-existing user directory when a single-file
+                            // torrent collides with its name; fall back to a unique filename instead.
+                            let unique = pick_unique_path(&dst);
+                            rename_or_fallback(&src, &unique)?;
+                            if final_path.is_none() {
+                                final_path = Some(unique);
+                            }
+                            can_remount = false;
                         } else {
                             std::fs::remove_file(&dst)?;
-                        }
-                        rename_or_fallback(&src, &dst)?;
-                        if final_path.is_none() {
-                            final_path = Some(dst);
+                            rename_or_fallback(&src, &dst)?;
+                            if final_path.is_none() {
+                                final_path = Some(dst);
+                            }
                         }
                     }
                     FileConflictPolicy::AutoRename => {
@@ -720,5 +865,59 @@ mod tests {
         assert!(!tmp_root.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn durable_intervals_merge_and_prefix_detects_gaps() {
+        let mut ranges = Vec::new();
+        merge_interval(&mut ranges, 0, 100);
+        merge_interval(&mut ranges, 200, 300);
+        assert_eq!(ranges, vec![(0, 100), (200, 300)]);
+
+        // Bridging the gap coalesces all three into one interval
+        merge_interval(&mut ranges, 100, 200);
+        assert_eq!(ranges, vec![(0, 300)]);
+
+        // Overlapping insert
+        merge_interval(&mut ranges, 50, 400);
+        assert_eq!(ranges, vec![(0, 400)]);
+
+        // Disjoint tail
+        merge_interval(&mut ranges, 500, 600);
+        assert_eq!(ranges, vec![(0, 400), (500, 600)]);
+
+        // Test durable_prefix_len through writer
+        let dir = std::env::temp_dir().join(format!("windm_dur_test_{}", std::process::id()));
+        let part = dir.join("file.part");
+        let w = CoalescedFileWriter::open(&part, Some(1000), PreallocMode::Sparse, 2).unwrap();
+        w.mark_durable(0, 100);
+        w.mark_durable(200, 300);
+        // Contiguous prefix stops at the gap [100, 200)
+        assert_eq!(w.durable_prefix_len(0, 999), 100);
+        // Unbounded single-stream query also stops at gap
+        assert_eq!(w.durable_prefix_len(0, u64::MAX), 100);
+        // Segment starting inside second interval
+        assert_eq!(w.durable_prefix_len(200, 249), 50);
+        assert_eq!(w.durable_prefix_len(200, 500), 100);
+        // Filling the gap advances contiguous prefix to 300
+        w.mark_durable(100, 200);
+        assert_eq!(w.durable_prefix_len(0, 999), 300);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_rel_path_rejects_traversal_and_absolute() {
+        assert!(is_safe_rel_path("movie.mkv"));
+        assert!(is_safe_rel_path("Album/01.flac"));
+        assert!(is_safe_rel_path("a\\b\\c.bin"));
+        assert!(!is_safe_rel_path(""));
+        assert!(!is_safe_rel_path("."));
+        assert!(!is_safe_rel_path(".."));
+        assert!(!is_safe_rel_path("../secret.txt"));
+        assert!(!is_safe_rel_path("a/../b.txt"));
+        assert!(!is_safe_rel_path("/etc/passwd"));
+        assert!(!is_safe_rel_path("C:\\Windows\\System32\\cmd.exe"));
+        assert!(!is_safe_rel_path("\\\\server\\share\\file"));
     }
 }

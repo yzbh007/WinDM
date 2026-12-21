@@ -65,7 +65,7 @@ impl RateLimiter {
             Duration::ZERO
         } else {
             let deficit = -guard.tokens;
-            Duration::from_secs_f64((deficit / rate).min(1.0))
+            Duration::from_secs_f64(deficit / rate)
         }
     }
 }

@@ -8,7 +8,7 @@ use bytes::BytesMut;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use thiserror::Error;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps};
 use windm_storage::CoalescedFileWriter;
 
@@ -20,12 +20,33 @@ pub enum HttpEngineError {
     Transport(String),
     #[error("Server returned HTTP status {0}")]
     HttpStatus(u16),
+    #[error("Server Range response mismatch: {0}")]
+    RangeMismatch(String),
+    #[error("HTTP transfer incomplete: received {downloaded} / {total} bytes")]
+    Incomplete { downloaded: u64, total: u64 },
     #[error("Disk I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Task paused")]
     Paused,
     #[error("Task cancelled")]
     Cancelled,
+}
+
+/// Parse an HTTP `Content-Range: bytes S-E/T` header into `(start, end, total)`.
+fn parse_content_range(val: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = val.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.trim().split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let end = end_s.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = match total_part.trim() {
+        "*" => None,
+        t => Some(t.parse::<u64>().ok()?),
+    };
+    Some((start, end, total))
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +195,35 @@ impl WorkPool {
         Some((new_id, true))
     }
 
+    fn build_durable_segments(&self, writer: &CoalescedFileWriter) -> Vec<SegmentState> {
+        self.segments
+            .iter()
+            .map(|seg| {
+                let dur_len = writer.durable_prefix_len(seg.start, seg.end);
+                let dur_done = if seg.end == u64::MAX {
+                    seg.done
+                } else {
+                    let seg_len = seg.end.saturating_sub(seg.start).saturating_add(1);
+                    dur_len >= seg_len
+                };
+                SegmentState {
+                    id: seg.id,
+                    start: seg.start,
+                    end: seg.end,
+                    downloaded: dur_len,
+                    done: dur_done,
+                }
+            })
+            .collect()
+    }
+
+    fn has_in_flight(&self) -> bool {
+        self.segments
+            .iter()
+            .enumerate()
+            .any(|(i, s)| !s.done && self.assigned[i].is_some())
+    }
+
     fn total_downloaded(&self) -> u64 {
         self.segments.iter().map(|s| s.downloaded).sum()
     }
@@ -308,8 +358,8 @@ async fn probe_url(req: &HttpDownloadRequest) -> Result<ProbeMeta, HttpEngineErr
         resp_headers
             .get(http::header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.rsplit('/').next())
-            .and_then(|n| n.parse::<u64>().ok())
+            .and_then(parse_content_range)
+            .and_then(|(_, _, total)| total)
             .unwrap_or(0)
     } else {
         resp_headers
@@ -416,8 +466,16 @@ where
         req.prealloc,
         req.write_cache_mb,
     )?);
+    // Seed durable byte intervals from already-persisted resumed segments
+    for seg in &segments {
+        if seg.downloaded > 0 {
+            let dur_end = seg.start.saturating_add(seg.downloaded);
+            writer.mark_durable(seg.start, dur_end);
+        }
+    }
 
     let pool = Arc::new(Mutex::new(WorkPool::new(segments, total_bytes, effective_threads)));
+    let work_notify = Arc::new(Notify::new());
     let active_limit = Arc::new(AtomicUsize::new(effective_threads));
     let fatal_err: Arc<Mutex<Option<HttpEngineError>>> = Arc::new(Mutex::new(None));
     let done_flag = Arc::new(AtomicBool::new(false));
@@ -439,6 +497,7 @@ where
     let on_progress = Arc::new(on_progress);
     let ticker_handle = {
         let pool = Arc::clone(&pool);
+        let writer = Arc::clone(&writer);
         let done_flag = Arc::clone(&done_flag);
         let bytes_since_tick = Arc::clone(&bytes_since_tick);
         let on_progress = Arc::clone(&on_progress);
@@ -446,10 +505,12 @@ where
         let piece_size_label = piece_size_label.clone();
         tokio::spawn(async move {
             const SPEED_WINDOW: Duration = Duration::from_secs(2);
+            const PERIODIC_FLUSH_AGE: Duration = Duration::from_secs(5);
             let mut window_start = Instant::now();
             let mut samples: VecDeque<(Instant, u64)> = VecDeque::with_capacity(16);
             while !done_flag.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(250)).await;
+                let _ = writer.flush_if_stale(PERIODIC_FLUSH_AGE).await;
                 let now = Instant::now();
                 let delta = bytes_since_tick.swap(0, Ordering::Relaxed);
                 samples.push_back((now, delta));
@@ -468,6 +529,7 @@ where
                 let mut guard = pool.lock().await;
                 guard.sync_atomics();
                 let downloaded = guard.total_downloaded();
+                let durable_segments = guard.build_durable_segments(&writer);
                 let update = HttpProgressUpdate {
                     total_bytes,
                     downloaded_bytes: downloaded,
@@ -476,7 +538,7 @@ where
                     total_pieces: guard.segments.len().max(1) as u32,
                     piece_size_label: piece_size_label.clone(),
                     buckets: guard.build_buckets(),
-                    segments: guard.segments.clone(),
+                    segments: durable_segments,
                     connections: guard.build_connections(),
                 };
                 drop(guard);
@@ -489,6 +551,7 @@ where
     let mut handles = Vec::with_capacity(effective_threads);
     for worker_idx in 0..effective_threads {
         let pool = Arc::clone(&pool);
+        let work_notify = Arc::clone(&work_notify);
         let writer = Arc::clone(&writer);
         let rate_limiter = Arc::clone(&rate_limiter);
         let active_limit = Arc::clone(&active_limit);
@@ -516,11 +579,24 @@ where
                     break;
                 }
 
-                let acquired = {
+                let (acquired, wait_more) = {
                     let mut guard = pool.lock().await;
-                    guard.acquire_or_steal(worker_idx)
+                    match guard.acquire_or_steal(worker_idx) {
+                        Some(pair) => (Some(pair), false),
+                        None => (None, guard.has_in_flight()),
+                    }
                 };
                 let Some((seg_idx, is_stolen)) = acquired else {
+                    if wait_more {
+                        let mut c_rx = cancel_rx.clone();
+                        let mut p_rx = pause_rx.clone();
+                        tokio::select! {
+                            _ = work_notify.notified() => {}
+                            _ = c_rx.changed() => {}
+                            _ = p_rx.changed() => {}
+                        }
+                        continue;
+                    }
                     break;
                 };
 
@@ -529,7 +605,7 @@ where
                     if *cancel_rx.borrow() || *pause_rx.borrow() {
                         break;
                     }
-                    let (seg_start, cur_off, seg_end, seg_end_atomic, seg_dl_atomic) = {
+                    let (seg_start, mut cur_off, seg_end, seg_end_atomic, seg_dl_atomic, seg_count) = {
                         let guard = pool.lock().await;
                         let s = &guard.segments[seg_idx];
                         (
@@ -538,20 +614,32 @@ where
                             s.end,
                             Arc::clone(&guard.seg_ends[seg_idx]),
                             Arc::clone(&guard.seg_downloaded[seg_idx]),
+                            guard.segments.len(),
                         )
                     };
                     if seg_end != u64::MAX && cur_off > seg_end {
                         let mut guard = pool.lock().await;
                         guard.segments[seg_idx].done = true;
                         guard.assigned[seg_idx] = None;
+                        drop(guard);
+                        work_notify.notify_waiters();
                         break;
+                    }
+
+                    let sent_range = accept_ranges && seg_end != u64::MAX;
+                    // For non-Range streams, retries MUST restart from byte 0 to avoid writing shifted data.
+                    if !sent_range && cur_off > 0 {
+                        cur_off = 0;
+                        seg_dl_atomic.store(0, Ordering::Relaxed);
+                        let mut guard = pool.lock().await;
+                        guard.segments[seg_idx].downloaded = 0;
                     }
 
                     let mut headers = HeaderMap::new();
                     if use_auth && !auth_user.is_empty() {
                         headers.insert(http::header::AUTHORIZATION, basic_auth_header(&auth_user, &auth_pass));
                     }
-                    if accept_ranges && seg_end != u64::MAX {
+                    if sent_range {
                         let range_val = format!("bytes={cur_off}-{seg_end}");
                         if let Ok(hv) = HeaderValue::from_str(&range_val) {
                             headers.insert(http::header::RANGE, hv);
@@ -563,7 +651,11 @@ where
                         Err(e) => {
                             retries += 1;
                             if retries >= 4 {
+                                let mut guard = pool.lock().await;
+                                guard.assigned[seg_idx] = None;
+                                drop(guard);
                                 *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
+                                work_notify.notify_waiters();
                                 break;
                             }
                             tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
@@ -581,19 +673,83 @@ where
                         if worker_idx >= active_limit.load(Ordering::Relaxed) {
                             let mut guard = pool.lock().await;
                             guard.assigned[seg_idx] = None;
+                            drop(guard);
+                            work_notify.notify_waiters();
                             break;
                         }
                         retries += 1;
                         if retries >= 5 {
+                            let mut guard = pool.lock().await;
+                            guard.assigned[seg_idx] = None;
+                            drop(guard);
                             *fatal_err.lock().await = Some(HttpEngineError::HttpStatus(status.as_u16()));
+                            work_notify.notify_waiters();
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(800 * u64::from(retries))).await;
                         continue;
                     }
 
-                    if !status.is_success() && status != StatusCode::PARTIAL_CONTENT {
+                    // Strict Range response validation (L-02)
+                    if sent_range {
+                        if status == StatusCode::PARTIAL_CONTENT {
+                            let cr_raw = opened
+                                .response
+                                .headers()
+                                .get(http::header::CONTENT_RANGE)
+                                .and_then(|v| v.to_str().ok());
+                            match cr_raw.and_then(parse_content_range) {
+                                Some((cr_start, cr_end, cr_total))
+                                    if cr_start == cur_off
+                                        && cr_end >= cur_off
+                                        && (total_bytes == 0
+                                            || cr_total.is_none()
+                                            || cr_total == Some(total_bytes)) => {}
+                                other => {
+                                    let mut guard = pool.lock().await;
+                                    guard.assigned[seg_idx] = None;
+                                    drop(guard);
+                                    *fatal_err.lock().await = Some(HttpEngineError::RangeMismatch(format!(
+                                        "expected start={cur_off}, total={total_bytes}, got {other:?}"
+                                    )));
+                                    work_notify.notify_waiters();
+                                    break;
+                                }
+                            }
+                        } else if status == StatusCode::OK && cur_off == 0 && seg_count == 1 {
+                            // Single-segment request starting at 0: 200 OK is safe.
+                        } else if status == StatusCode::OK {
+                            let mut guard = pool.lock().await;
+                            guard.assigned[seg_idx] = None;
+                            drop(guard);
+                            *fatal_err.lock().await = Some(HttpEngineError::RangeMismatch(format!(
+                                "server ignored Range header (returned 200 OK for bytes={cur_off}-{seg_end})"
+                            )));
+                            work_notify.notify_waiters();
+                            break;
+                        } else {
+                            *fatal_err.lock().await = Some(HttpEngineError::HttpStatus(status.as_u16()));
+                            work_notify.notify_waiters();
+                            break;
+                        }
+                    } else if status == StatusCode::PARTIAL_CONTENT {
+                        let cr_ok = opened
+                            .response
+                            .headers()
+                            .get(http::header::CONTENT_RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(parse_content_range)
+                            .is_some_and(|(s, _, _)| s == cur_off);
+                        if !cr_ok {
+                            *fatal_err.lock().await = Some(HttpEngineError::RangeMismatch(
+                                "unexpected 206 Content-Range on non-Range request".to_string(),
+                            ));
+                            work_notify.notify_waiters();
+                            break;
+                        }
+                    } else if !status.is_success() {
                         *fatal_err.lock().await = Some(HttpEngineError::HttpStatus(status.as_u16()));
+                        work_notify.notify_waiters();
                         break;
                     }
 
@@ -676,7 +832,12 @@ where
                         write_offset += len as u64;
                         win_bytes += len as u64;
                         bytes_since_tick.fetch_add(len as u64, Ordering::Relaxed);
-                        seg_dl_atomic.store(write_offset.saturating_sub(seg_start), Ordering::Relaxed);
+                        let clamped_end = if cur_end == u64::MAX {
+                            write_offset
+                        } else {
+                            write_offset.min(cur_end.saturating_add(1))
+                        };
+                        seg_dl_atomic.store(clamped_end.saturating_sub(seg_start), Ordering::Relaxed);
 
                         let should_flush = batch_buf.len() >= LOCAL_BATCH_BYTES
                             || batch_start.elapsed() >= LOCAL_BATCH_MAX_AGE
@@ -716,7 +877,18 @@ where
                         let mut guard = pool.lock().await;
                         guard.assigned[seg_idx] = None;
                         guard.workers[worker_idx].active = false;
+                        drop(guard);
+                        work_notify.notify_waiters();
                         break;
+                    }
+
+                    // Detect premature EOF when bounded segment has not reached its end byte (L-03)
+                    let final_seg_end = seg_end_atomic.load(Ordering::Acquire);
+                    if !stream_err
+                        && ((final_seg_end != u64::MAX && write_offset <= final_seg_end)
+                            || (final_seg_end == u64::MAX && total_bytes > 0 && write_offset < total_bytes))
+                    {
+                        stream_err = true;
                     }
 
                     if stream_err {
@@ -725,6 +897,8 @@ where
                             let mut guard = pool.lock().await;
                             guard.assigned[seg_idx] = None;
                             guard.workers[worker_idx].active = false;
+                            drop(guard);
+                            work_notify.notify_waiters();
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(500 * u64::from(retries))).await;
@@ -734,11 +908,17 @@ where
                     // Segment finished cleanly
                     {
                         let mut guard = pool.lock().await;
+                        if final_seg_end != u64::MAX {
+                            let exact_len = final_seg_end.saturating_sub(seg_start).saturating_add(1);
+                            seg_dl_atomic.store(exact_len, Ordering::Relaxed);
+                            guard.segments[seg_idx].downloaded = exact_len;
+                        }
                         guard.segments[seg_idx].done = true;
                         guard.assigned[seg_idx] = None;
                         guard.workers[worker_idx].active = false;
                         guard.workers[worker_idx].speed_bps = 0;
                     }
+                    work_notify.notify_waiters();
                     break;
                 }
             }
@@ -751,10 +931,14 @@ where
     done_flag.store(true, Ordering::Relaxed);
     let _ = ticker_handle.await;
 
+    // Flush before emitting final snapshot so persisted durable_segments include all written bytes (L-01)
+    let flush_res = writer.flush().await;
+
     // Emit final snapshot before checking pause/cancel/finalize
     {
         let mut guard = pool.lock().await;
         guard.sync_atomics();
+        let durable_segments = guard.build_durable_segments(&writer);
         on_progress(HttpProgressUpdate {
             total_bytes,
             downloaded_bytes: guard.total_downloaded(),
@@ -763,22 +947,37 @@ where
             total_pieces: guard.segments.len().max(1) as u32,
             piece_size_label,
             buckets: guard.build_buckets(),
-            segments: guard.segments.clone(),
+            segments: durable_segments,
             connections: Vec::new(),
         });
     }
 
     if *cancel_rx.borrow() {
-        let _ = writer.flush().await;
         return Err(HttpEngineError::Cancelled);
     }
     if *pause_rx.borrow() {
-        let _ = writer.flush().await;
         return Err(HttpEngineError::Paused);
     }
     if let Some(err) = fatal_err.lock().await.take() {
-        let _ = writer.flush().await;
         return Err(err);
+    }
+    if let Err(io_err) = flush_res {
+        return Err(HttpEngineError::Io(io_err));
+    }
+
+    // Completeness verification before finalize (L-03)
+    {
+        let mut guard = pool.lock().await;
+        guard.sync_atomics();
+        let all_done = guard.segments.iter().all(|s| s.done);
+        let downloaded = guard.total_downloaded();
+        let bytes_ok = total_bytes == 0 || downloaded == total_bytes;
+        if !all_done || !bytes_ok {
+            return Err(HttpEngineError::Incomplete {
+                downloaded,
+                total: total_bytes,
+            });
+        }
     }
 
     // Extract Arc<CoalescedFileWriter> cleanly and finalize (.part -> final)
@@ -903,5 +1102,14 @@ mod tests {
         let written = std::fs::read(&final_path).unwrap();
         assert_eq!(written, *payload_arc);
         let _ = std::fs::remove_file(&final_path);
+    }
+
+    #[test]
+    fn parse_content_range_validates_strictly() {
+        assert_eq!(parse_content_range("bytes 0-99/1000"), Some((0, 99, Some(1000))));
+        assert_eq!(parse_content_range("bytes 500-999/*"), Some((500, 999, None)));
+        assert_eq!(parse_content_range("bytes 100-50/1000"), None);
+        assert_eq!(parse_content_range("items 0-10/100"), None);
+        assert_eq!(parse_content_range("bytes */1000"), None);
     }
 }

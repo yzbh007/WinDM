@@ -90,17 +90,15 @@ impl SegmentState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Task {
     pub id: String,
-    #[serde(default)]
     pub url: String,
     pub name: String,
     pub proto: Protocol,
     pub negotiated_proto: String,
     pub status: TaskStatus,
-    #[serde(default)]
     pub total_bytes: u64,
-    #[serde(default)]
     pub downloaded_bytes: u64,
     pub total_mb: f64,
     pub downloaded_mb: f64,
@@ -114,32 +112,19 @@ pub struct Task {
     pub piece_size_label: String,
     pub path: String,
     pub hash_algo: String,
-    #[serde(default)]
     pub sha256_hex: Option<String>,
-    #[serde(default)]
     pub use_auth: bool,
-    #[serde(default)]
     pub auth_user: String,
-    #[serde(default)]
     pub auth_pass: String,
-    #[serde(default)]
     pub server_country_code: Option<String>,
-    #[serde(default)]
     pub server_latency_ms: Option<u64>,
-    #[serde(default)]
     pub completed_at: Option<i64>,
-    #[serde(default)]
     pub elapsed_ms: Option<u64>,
-    #[serde(default)]
     pub segments: Vec<SegmentState>,
     pub file_missing: bool,
-    #[serde(default)]
     pub missing_files: Vec<String>,
-    #[serde(default)]
     pub bt_selected_files: Option<Vec<usize>>,
-    #[serde(default)]
     pub torrent_cache_path: Option<String>,
-    #[serde(default)]
     pub bt_info_hash: Option<String>,
     pub seeding: bool,
     pub share_ratio: f64,

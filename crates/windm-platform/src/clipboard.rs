@@ -16,7 +16,7 @@ mod imp {
         IsClipboardFormatAvailable, OpenClipboard, RemoveClipboardFormatListener,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
         GetWindowLongPtrW, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
@@ -45,15 +45,20 @@ mod imp {
     }
 
     unsafe fn read_locked_unicode_text() -> Option<String> {
+        const MAX_CLIPBOARD_U16: usize = 4096; // 8 KB cap for URL listener
         let handle: HANDLE = unsafe { GetClipboardData(CF_UNICODETEXT) }.ok()?;
         let hglobal = HGLOBAL(handle.0);
+        let max_u16 = (unsafe { GlobalSize(hglobal) } / std::mem::size_of::<u16>()).min(MAX_CLIPBOARD_U16);
+        if max_u16 == 0 {
+            return None;
+        }
         let ptr = unsafe { GlobalLock(hglobal) } as *const u16;
         if ptr.is_null() {
             return None;
         }
         let mut len = 0usize;
         unsafe {
-            while *ptr.add(len) != 0 {
+            while len < max_u16 && *ptr.add(len) != 0 {
                 len += 1;
             }
             let slice = std::slice::from_raw_parts(ptr, len);

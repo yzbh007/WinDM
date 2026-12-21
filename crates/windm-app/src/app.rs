@@ -576,11 +576,7 @@ impl WinDmApp {
 
 impl eframe::App for WinDmApp {
     fn on_exit(&mut self) {
-        for t in &self.tasks {
-            if self.runtime.is_running(&t.id) {
-                self.runtime.pause_task(&t.id);
-            }
-        }
+        self.runtime.pause_all_and_wait(&mut self.tasks, Duration::from_secs(3));
         self.save_settings();
         self.save_tasks();
     }

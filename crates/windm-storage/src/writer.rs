@@ -444,6 +444,8 @@ pub struct BtMoveOutcome {
     pub remount_dir: PathBuf,
     /// Whether moved layout still matches torrent metadata 1:1 for immediate seeding remount.
     pub can_remount: bool,
+    /// True when `FileConflictPolicy::Skip` left one or more pre-existing user files/dirs untouched.
+    pub skipped_conflict: bool,
 }
 
 /// Move completed BT/Magnet files from `staging_root` (`<download_dir>/.windm_tmp/<task_id>`)
@@ -472,6 +474,7 @@ pub fn move_bt_staging_to_final(
     // Case 1: Partial BT download — move only selected files, wipe unselected placeholders, do not seed.
     if let Some(selected) = selected_rel_files {
         let mut first_moved: Option<PathBuf> = None;
+        let mut skipped_conflict = false;
         let dst_base = match &wrapper_rel {
             Some(w) => final_base_dir.join(w),
             None => final_base_dir.to_path_buf(),
@@ -486,6 +489,9 @@ pub fn move_bt_staging_to_final(
                 continue;
             }
             let dst = dst_base.join(rel);
+            if policy == FileConflictPolicy::Skip && dst.exists() {
+                skipped_conflict = true;
+            }
             if let Some(moved) = move_single_file_with_policy(&src, &dst, policy)?
                 && first_moved.is_none()
             {
@@ -506,6 +512,7 @@ pub fn move_bt_staging_to_final(
             final_path,
             remount_dir: final_base_dir.to_path_buf(),
             can_remount: false,
+            skipped_conflict,
         });
     }
 
@@ -526,6 +533,7 @@ pub fn move_bt_staging_to_final(
         final_base_dir.to_path_buf()
     };
     let mut can_remount = !entries.is_empty();
+    let mut skipped_conflict = false;
 
     for src in entries {
         let Some(name) = src.file_name() else {
@@ -579,6 +587,7 @@ pub fn move_bt_staging_to_final(
                             final_path = Some(dst);
                         }
                         can_remount = false;
+                        skipped_conflict = true;
                     }
                 }
             }
@@ -622,6 +631,7 @@ pub fn move_bt_staging_to_final(
                             final_path = Some(dst);
                         }
                         can_remount = false;
+                        skipped_conflict = true;
                     }
                 }
             }
@@ -635,6 +645,7 @@ pub fn move_bt_staging_to_final(
         final_path,
         remount_dir,
         can_remount,
+        skipped_conflict,
     })
 }
 

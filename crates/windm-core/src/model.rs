@@ -126,6 +126,9 @@ pub struct Task {
     pub bt_selected_files: Option<Vec<usize>>,
     pub torrent_cache_path: Option<String>,
     pub bt_info_hash: Option<String>,
+    /// True when BT finalization skipped over pre-existing user files due to `FileConflictPolicy::Skip`.
+    /// Prevents task deletion from removing files that WinDM did not create.
+    pub skip_delete_local: bool,
     pub seeding: bool,
     pub share_ratio: f64,
     pub error_msg: String,
@@ -172,6 +175,7 @@ impl Default for Task {
             bt_selected_files: None,
             torrent_cache_path: None,
             bt_info_hash: None,
+            skip_delete_local: false,
             seeding: false,
             share_ratio: 0.0,
             error_msg: String::new(),

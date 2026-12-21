@@ -6387,6 +6387,7 @@ dependencies = [
 name = "windm-platform"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "maxminddb",
  "windm-core",
  "windows 0.61.3",

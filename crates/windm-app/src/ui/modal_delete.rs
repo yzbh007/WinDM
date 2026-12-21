@@ -237,7 +237,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         let file_names: Vec<String> = t.files.iter().map(|f| f.name.clone()).collect();
                         app.runtime.remove_bt_record(
                             &task_id,
-                            delete_local_file,
+                            delete_local_file && !t.skip_delete_local,
                             t.path.clone(),
                             file_names,
                             app.settings.download_dir.clone(),
@@ -283,7 +283,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         let file_names: Vec<String> = t.files.iter().map(|f| f.name.clone()).collect();
                         app.runtime.remove_bt_record(
                             &t.id,
-                            delete_local_files,
+                            delete_local_files && !t.skip_delete_local,
                             t.path.clone(),
                             file_names,
                             app.settings.download_dir.clone(),

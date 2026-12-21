@@ -108,6 +108,11 @@ fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 }
 
 fn main() -> eframe::Result {
+    let Some(_instance_guard) = windm_platform::acquire_single_instance("Local\\WinDM_SingleInstance") else {
+        eprintln!("[WinDM] Another instance is already running.");
+        return Ok(());
+    };
+
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),

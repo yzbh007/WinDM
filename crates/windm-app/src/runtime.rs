@@ -13,7 +13,7 @@ use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task, fetch_http_bytes,
     probe_http_url, test_proxy_connectivity,
 };
-use windm_platform::{lookup_country_code, play_completion_chime};
+use windm_platform::{lookup_country_code, play_completion_chime, protect_secret, unprotect_secret};
 use windm_storage::{
     StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, is_safe_rel_path, move_bt_staging_to_final,
     prune_empty_temp_dir, remove_file_if_exists,
@@ -56,6 +56,7 @@ enum RuntimeEvent {
         task_id: String,
         final_path: Option<String>,
         seeding: bool,
+        skipped_conflict: bool,
         error: Option<String>,
     },
     DhtNodes(u32),
@@ -185,7 +186,7 @@ impl EngineRuntime {
     }
 
     pub fn load_initial_state(&mut self, default_dir: String, default_lang: Language) -> (AppSettings, Vec<Task>) {
-        let settings = match self.db.load_settings() {
+        let mut settings = match self.db.load_settings() {
             Ok(Some(s)) => s,
             Ok(None) => AppSettings::with_defaults(default_dir, default_lang),
             Err(e) => {
@@ -194,6 +195,9 @@ impl EngineRuntime {
                 AppSettings::with_defaults(default_dir, default_lang)
             }
         };
+        if !settings.proxy_pass.is_empty() {
+            settings.proxy_pass = unprotect_secret(&settings.proxy_pass);
+        }
         self.sync_rate_limit(&settings);
 
         let mut tasks = match self.db.load_tasks() {
@@ -206,6 +210,9 @@ impl EngineRuntime {
             }
         };
         for task in &mut tasks {
+            if !task.auth_pass.is_empty() {
+                task.auth_pass = unprotect_secret(&task.auth_pass);
+            }
             if task.status == TaskStatus::Active {
                 task.down_speed = 0.0;
                 task.connections.clear();
@@ -233,14 +240,39 @@ impl EngineRuntime {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) {
-        let _ = self.db.save_settings(settings);
+        if self.db_read_only {
+            return;
+        }
+        if settings.proxy_pass.is_empty() {
+            let _ = self.db.save_settings(settings);
+        } else {
+            let mut persisted = settings.clone();
+            persisted.proxy_pass = protect_secret(&persisted.proxy_pass);
+            let _ = self.db.save_settings(&persisted);
+        }
     }
 
     pub fn save_tasks(&self, tasks: &[Task]) {
         if self.db_read_only {
             return;
         }
-        let _ = self.db.save_tasks_snapshot(tasks);
+        if tasks.iter().any(|t| !t.auth_pass.is_empty()) {
+            let persisted: Vec<Task> = tasks
+                .iter()
+                .map(|t| {
+                    if t.auth_pass.is_empty() {
+                        t.clone()
+                    } else {
+                        let mut c = t.clone();
+                        c.auth_pass = protect_secret(&c.auth_pass);
+                        c
+                    }
+                })
+                .collect();
+            let _ = self.db.save_tasks_snapshot(&persisted);
+        } else {
+            let _ = self.db.save_tasks_snapshot(tasks);
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -1133,6 +1165,7 @@ impl EngineRuntime {
                                             task_id: tid,
                                             final_path: outcome.final_path.map(|p| p.to_string_lossy().into_owned()),
                                             seeding,
+                                            skipped_conflict: outcome.skipped_conflict,
                                             error: None,
                                         });
                                     }
@@ -1141,6 +1174,7 @@ impl EngineRuntime {
                                             task_id: tid,
                                             final_path: None,
                                             seeding: false,
+                                            skipped_conflict: false,
                                             error: Some(e.to_string()),
                                         });
                                     }
@@ -1153,6 +1187,7 @@ impl EngineRuntime {
                     task_id,
                     final_path,
                     seeding,
+                    skipped_conflict,
                     error,
                 } => {
                     self.bt_finalizing.remove(&task_id);
@@ -1179,6 +1214,7 @@ impl EngineRuntime {
                             if let Some(fp) = final_path {
                                 t.path = fp;
                             }
+                            t.skip_delete_local = skipped_conflict;
                             t.status = TaskStatus::Completed;
                             t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;

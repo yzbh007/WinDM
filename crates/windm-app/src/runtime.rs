@@ -13,7 +13,9 @@ use windm_engine_http::{
     HttpDownloadRequest, HttpEngineError, HttpProgressUpdate, ProxyConfig, download_http_task, fetch_http_bytes,
     probe_http_url, test_proxy_connectivity,
 };
-use windm_platform::{lookup_country_code, play_completion_chime, protect_secret, unprotect_secret};
+use windm_platform::{
+    lookup_country_code, play_completion_chime, protect_secret, resolve_system_proxy, unprotect_secret,
+};
 use windm_storage::{
     StorageDb, compute_sha256_file, default_db_path, ensure_temp_dir, is_safe_rel_path, move_bt_staging_to_final,
     prune_empty_temp_dir, remove_file_if_exists,
@@ -231,12 +233,61 @@ impl EngineRuntime {
     }
 
     pub fn sync_rate_limit(&self, settings: &AppSettings) {
-        let bps = if settings.down_limit_on {
+        let down_bps = if settings.down_limit_on {
             u64::from(settings.down_limit_kb) * 1024
         } else {
             0
         };
-        self.rate_limiter.set_limit_bytes_per_sec(bps);
+        let up_bps = if settings.up_limit_on {
+            u64::from(settings.up_limit_kb) * 1024
+        } else {
+            0
+        };
+        self.rate_limiter.set_limit_bytes_per_sec(down_bps);
+        if let Some(bt) = self.bt_manager.get() {
+            bt.set_rate_limits(down_bps, up_bps);
+        }
+    }
+
+    /// Enforce `settings.max_up_tasks` on currently seeding completed BT/Magnet tasks.
+    pub fn enforce_seeding_limit(&self, tasks: &mut [Task], settings: &AppSettings) {
+        let max_up = settings.max_up_tasks.clamp(1, 10);
+        let mut active_seeds = 0usize;
+        for t in tasks.iter_mut() {
+            if t.status == TaskStatus::Completed && t.proto.is_p2p() && t.seeding {
+                active_seeds += 1;
+                if active_seeds > max_up {
+                    t.seeding = false;
+                    t.up_speed = 0.0;
+                    self.set_bt_seeding(&t.id, false);
+                }
+            }
+        }
+    }
+
+    fn build_proxy_config(settings: &AppSettings) -> ProxyConfig {
+        match settings.proxy_mode {
+            windm_core::ProxyMode::System => {
+                if let Some((host, port)) = resolve_system_proxy() {
+                    ProxyConfig {
+                        mode: windm_core::ProxyMode::Http,
+                        host,
+                        port,
+                        user: String::new(),
+                        pass: String::new(),
+                    }
+                } else {
+                    ProxyConfig::from_settings(windm_core::ProxyMode::None, "", "", "", "")
+                }
+            }
+            mode => ProxyConfig::from_settings(
+                mode,
+                &settings.proxy_host,
+                &settings.proxy_port,
+                &settings.proxy_user,
+                &settings.proxy_pass,
+            ),
+        }
     }
 
     pub fn save_settings(&self, settings: &AppSettings) {
@@ -547,13 +598,7 @@ impl EngineRuntime {
     }
 
     pub fn test_proxy(&self, settings: &AppSettings) {
-        let proxy = ProxyConfig::from_settings(
-            settings.proxy_mode,
-            &settings.proxy_host,
-            &settings.proxy_port,
-            &settings.proxy_user,
-            &settings.proxy_pass,
-        );
+        let proxy = Self::build_proxy_config(settings);
         let tag = settings.proxy_mode.protocol_tag();
         let tx = self.event_tx.clone();
         self.rt.spawn(async move {
@@ -690,13 +735,7 @@ impl EngineRuntime {
             use_auth: task.use_auth,
             auth_user: task.auth_user.clone(),
             auth_pass: task.auth_pass.clone(),
-            proxy: ProxyConfig::from_settings(
-                settings.proxy_mode,
-                &settings.proxy_host,
-                &settings.proxy_port,
-                &settings.proxy_user,
-                &settings.proxy_pass,
-            ),
+            proxy: Self::build_proxy_config(settings),
             existing_segments: task.segments.clone(),
             existing_total_bytes: task.total_bytes,
         };
@@ -863,11 +902,22 @@ impl EngineRuntime {
             .to_string();
         let only_files = task.bt_selected_files.clone();
 
+        let init_down_bps = if settings.down_limit_on {
+            u64::from(settings.down_limit_kb) * 1024
+        } else {
+            0
+        };
+        let init_up_bps = if settings.up_limit_on {
+            u64::from(settings.up_limit_kb) * 1024
+        } else {
+            0
+        };
+
         self.rt.spawn(async move {
             let _ = ensure_temp_dir(&staging_dir);
             let bt_res = bt_cell
                 .get_or_try_init(|| async {
-                    let mgr = BtManager::new(default_dir).await?;
+                    let mgr = BtManager::new(default_dir, init_down_bps, init_up_bps).await?;
                     Ok::<Arc<BtManager>, windm_engine_bt::BtEngineError>(Arc::new(mgr))
                 })
                 .await;
@@ -1227,6 +1277,7 @@ impl EngineRuntime {
                             toasts.push(format!("{}: {}", rust_i18n::t!("toast_bt_completed"), t.name));
                         }
                     }
+                    self.enforce_seeding_limit(tasks, settings);
                     need_reconcile = true;
                     need_save = true;
                 }
@@ -1348,13 +1399,17 @@ impl EngineRuntime {
         auth_user: String,
         auth_pass: String,
     ) {
-        let proxy = ProxyConfig::from_settings(
-            settings.proxy_mode,
-            &settings.proxy_host,
-            &settings.proxy_port,
-            &settings.proxy_user,
-            &settings.proxy_pass,
-        );
+        let proxy = Self::build_proxy_config(settings);
+        let init_down_bps = if settings.down_limit_on {
+            u64::from(settings.down_limit_kb) * 1024
+        } else {
+            0
+        };
+        let init_up_bps = if settings.up_limit_on {
+            u64::from(settings.up_limit_kb) * 1024
+        } else {
+            0
+        };
         let tx = self.probe_tx.clone();
         let bt_cell = Arc::clone(&self.bt_manager);
         let default_dir = PathBuf::from(&settings.download_dir);
@@ -1423,7 +1478,7 @@ impl EngineRuntime {
                 Some(Protocol::Magnet) => {
                     let bt_res = bt_cell
                         .get_or_try_init(|| async {
-                            let mgr = BtManager::new(default_dir).await?;
+                            let mgr = BtManager::new(default_dir, init_down_bps, init_up_bps).await?;
                             Ok::<Arc<BtManager>, windm_engine_bt::BtEngineError>(Arc::new(mgr))
                         })
                         .await;

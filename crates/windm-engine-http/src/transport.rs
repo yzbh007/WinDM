@@ -530,33 +530,165 @@ pub async fn send_hyper_request_with_slot(
     Err("Too many redirects (>10)".to_string())
 }
 
-/// Attempt an HTTP/3 range request over QUIC (`quinn` + `h3`), returning `Ok(Some(stream))` on success.
-/// Callers seamlessly fall back to `send_hyper_request` if UDP/QUIC is unavailable.
-pub async fn try_http3_probe(url_str: &str) -> Option<String> {
-    let parsed = Url::parse(url_str).ok()?;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct H3PoolKey {
+    host: String,
+    port: u16,
+    slot: usize,
+}
+
+#[derive(Clone)]
+struct CachedH3 {
+    send_req: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    peer_addr: String,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn h3_pool() -> &'static Mutex<HashMap<H3PoolKey, CachedH3>> {
+    static POOL: OnceLock<Mutex<HashMap<H3PoolKey, CachedH3>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub struct OpenedH3Response {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub peer_addr: String,
+    pub stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
+}
+
+async fn get_or_connect_h3(url_str: &str, slot: usize) -> Result<CachedH3, String> {
+    let parsed = Url::parse(url_str).map_err(|e| format!("Invalid URL: {e}"))?;
     if parsed.scheme() != "https" {
-        return None;
+        return Err("HTTP/3 requires https".to_string());
     }
-    let host = parsed.host_str()?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL missing host".to_string())?
+        .to_string();
     let port = parsed.port_or_known_default().unwrap_or(443);
+    let key = H3PoolKey {
+        host: host.to_ascii_lowercase(),
+        port,
+        slot,
+    };
 
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
-    let target = addrs.into_iter().find(|a| a.is_ipv4())?;
+    if let Ok(mut map) = h3_pool().lock()
+        && let Some(entry) = map.get(&key)
+    {
+        if entry.alive.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(entry.clone());
+        }
+        map.remove(&key);
+    }
 
-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().ok()?).ok()?;
-    let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(default_h3_tls_config()).ok()?;
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| format!("DNS lookup failed: {e}"))?
+        .collect();
+    let target = addrs
+        .into_iter()
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| "No IPv4 address for HTTP/3".to_string())?;
+
+    let mut endpoint =
+        quinn::Endpoint::client("0.0.0.0:0".parse().expect("valid bind addr")).map_err(|e| e.to_string())?;
+    let quic_crypto =
+        quinn::crypto::rustls::QuicClientConfig::try_from(default_h3_tls_config()).map_err(|e| e.to_string())?;
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic_crypto)));
 
-    let conn = tokio::time::timeout(Duration::from_secs(3), endpoint.connect(target, host).ok()?)
+    let conn = tokio::time::timeout(
+        Duration::from_secs(3),
+        endpoint.connect(target, &host).map_err(|e| e.to_string())?,
+    )
+    .await
+    .map_err(|_| "QUIC handshake timed out".to_string())?
+    .map_err(|e| format!("QUIC handshake failed: {e}"))?;
+
+    let peer_addr = conn.remote_address().to_string();
+    let (mut driver, send_req) = h3::client::new(h3_quinn::Connection::new(conn))
         .await
-        .ok()?
-        .ok()?;
-    let remote = conn.remote_address().to_string();
-    let (mut driver, _send_req) = h3::client::new(h3_quinn::Connection::new(conn)).await.ok()?;
+        .map_err(|e| format!("HTTP/3 init failed: {e}"))?;
+
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let alive_bg = Arc::clone(&alive);
+    let cleanup_key = key.clone();
     tokio::spawn(async move {
         let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+        alive_bg.store(false, std::sync::atomic::Ordering::Release);
+        // Keep `endpoint` alive until the driver closes
+        drop(endpoint);
+        if let Ok(mut map) = h3_pool().lock()
+            && map.get(&cleanup_key).is_some_and(|c| !c.alive.load(std::sync::atomic::Ordering::Acquire))
+        {
+            map.remove(&cleanup_key);
+        }
     });
-    Some(remote)
+
+    let entry = CachedH3 {
+        send_req,
+        peer_addr,
+        alive,
+    };
+    if let Ok(mut map) = h3_pool().lock() {
+        map.insert(key, entry.clone());
+    }
+    Ok(entry)
+}
+
+/// Probe HTTP/3 (QUIC) availability and warm slot 0 in the H3 pool.
+pub async fn try_http3_probe(url_str: &str) -> Option<String> {
+    let entry = get_or_connect_h3(url_str, 0).await.ok()?;
+    Some(entry.peer_addr)
+}
+
+/// Send an HTTP/3 request over QUIC (`quinn` + `h3`), reusing the sharded connection pool.
+/// Redirects (3xx) return `Err` so callers seamlessly fall back to `send_hyper_request_with_slot`.
+pub async fn send_h3_request_with_slot(
+    url_str: &str,
+    method: Method,
+    extra_headers: &HeaderMap,
+    slot: usize,
+) -> Result<OpenedH3Response, String> {
+    let uri: Uri = url_str.parse().map_err(|e| format!("Invalid H3 URI: {e}"))?;
+    let mut entry = get_or_connect_h3(url_str, slot).await?;
+
+    let mut req_builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(http::header::USER_AGENT, "WinDM/0.1 (Windows NT 10.0; x64)")
+        .header(http::header::ACCEPT, "*/*");
+    for (k, v) in extra_headers {
+        req_builder = req_builder.header(k, v);
+    }
+    let req = req_builder
+        .body(())
+        .map_err(|e| format!("Failed to build H3 request: {e}"))?;
+
+    let mut stream = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, entry.send_req.send_request(req))
+        .await
+        .map_err(|_| "HTTP/3 send_request timed out".to_string())?
+        .map_err(|e| {
+            entry.alive.store(false, std::sync::atomic::Ordering::Release);
+            format!("HTTP/3 send_request failed: {e}")
+        })?;
+    stream.finish().await.map_err(|e| format!("HTTP/3 finish failed: {e}"))?;
+
+    let resp = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, stream.recv_response())
+        .await
+        .map_err(|_| "HTTP/3 response headers timed out".to_string())?
+        .map_err(|e| format!("HTTP/3 recv_response failed: {e}"))?;
+
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err("HTTP/3 redirect fallback to hyper".to_string());
+    }
+
+    Ok(OpenedH3Response {
+        status,
+        headers: resp.headers().clone(),
+        peer_addr: entry.peer_addr,
+        stream,
+    })
 }
 
 #[derive(Debug, Clone)]

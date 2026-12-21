@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use bytes::BytesMut;
+use bytes::{Buf, Bytes, BytesMut};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use thiserror::Error;
@@ -13,8 +13,45 @@ use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, Segment
 use windm_storage::CoalescedFileWriter;
 
 use crate::transport::{
-    ProxyConfig, basic_auth_header, send_hyper_request, send_hyper_request_with_slot, try_http3_probe,
+    ProxyConfig, basic_auth_header, send_h3_request_with_slot, send_hyper_request, send_hyper_request_with_slot,
+    try_http3_probe,
 };
+
+enum ResponseBody {
+    Hyper(hyper::body::Incoming),
+    H3(Box<h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>>),
+}
+
+impl ResponseBody {
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>, ()> {
+        match self {
+            Self::Hyper(body) => loop {
+                match body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Ok(data) = frame.into_data()
+                            && !data.is_empty()
+                        {
+                            return Ok(Some(data));
+                        }
+                    }
+                    Some(Err(_)) => return Err(()),
+                    None => return Ok(None),
+                }
+            },
+            Self::H3(stream) => loop {
+                match stream.recv_data().await {
+                    Ok(Some(mut chunk)) => {
+                        if chunk.has_remaining() {
+                            return Ok(Some(chunk.copy_to_bytes(chunk.remaining())));
+                        }
+                    }
+                    Ok(None) => return Ok(None),
+                    Err(_) => return Err(()),
+                }
+            },
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum HttpEngineError {
@@ -655,8 +692,62 @@ where
                         }
                     }
 
-                    let opened =
-                        match send_hyper_request_with_slot(&final_url, Method::GET, &headers, &proxy, worker_idx).await
+                    let mut used_h3 = false;
+                    let (status, resp_headers, peer_addr, proto_label, mut body) = if h3_flag && !proxy.is_active() {
+                        match send_h3_request_with_slot(&final_url, Method::GET, &headers, worker_idx).await {
+                            Ok(h3r) => {
+                                used_h3 = true;
+                                (
+                                    h3r.status,
+                                    h3r.headers,
+                                    h3r.peer_addr,
+                                    "HTTP/3",
+                                    ResponseBody::H3(Box::new(h3r.stream)),
+                                )
+                            }
+                            Err(_) => {
+                                let opened = match send_hyper_request_with_slot(
+                                    &final_url,
+                                    Method::GET,
+                                    &headers,
+                                    &proxy,
+                                    worker_idx,
+                                )
+                                .await
+                                {
+                                    Ok(o) => o,
+                                    Err(e) => {
+                                        retries += 1;
+                                        if retries >= 4 {
+                                            let mut guard = pool.lock().await;
+                                            guard.assigned[seg_idx] = None;
+                                            drop(guard);
+                                            *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
+                                            work_notify.notify_waiters();
+                                            break;
+                                        }
+                                        tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
+                                        continue;
+                                    }
+                                };
+                                (
+                                    opened.response.status(),
+                                    opened.response.headers().clone(),
+                                    opened.peer_addr,
+                                    opened.proto_label,
+                                    ResponseBody::Hyper(opened.response.into_body()),
+                                )
+                            }
+                        }
+                    } else {
+                        let opened = match send_hyper_request_with_slot(
+                            &final_url,
+                            Method::GET,
+                            &headers,
+                            &proxy,
+                            worker_idx,
+                        )
+                        .await
                         {
                             Ok(o) => o,
                             Err(e) => {
@@ -673,8 +764,15 @@ where
                                 continue;
                             }
                         };
+                        (
+                            opened.response.status(),
+                            opened.response.headers().clone(),
+                            opened.peer_addr,
+                            opened.proto_label,
+                            ResponseBody::Hyper(opened.response.into_body()),
+                        )
+                    };
 
-                    let status = opened.response.status();
                     // Automatic concurrency downgrade on 429 / 503
                     if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
                         let prev = active_limit.load(Ordering::Relaxed);
@@ -704,9 +802,7 @@ where
                     // Strict Range response validation (L-02)
                     if sent_range {
                         if status == StatusCode::PARTIAL_CONTENT {
-                            let cr_raw = opened
-                                .response
-                                .headers()
+                            let cr_raw = resp_headers
                                 .get(http::header::CONTENT_RANGE)
                                 .and_then(|v| v.to_str().ok());
                             match cr_raw.and_then(parse_content_range) {
@@ -744,9 +840,7 @@ where
                             break;
                         }
                     } else if status == StatusCode::PARTIAL_CONTENT {
-                        let cr_ok = opened
-                            .response
-                            .headers()
+                        let cr_ok = resp_headers
                             .get(http::header::CONTENT_RANGE)
                             .and_then(|v| v.to_str().ok())
                             .and_then(parse_content_range)
@@ -767,11 +861,11 @@ where
                     {
                         let mut guard = pool.lock().await;
                         let w = &mut guard.workers[worker_idx];
-                        w.addr = opened.peer_addr.clone();
-                        w.proto = if h3_flag {
+                        w.addr = peer_addr;
+                        w.proto = if used_h3 {
                             "HTTP/3".to_string()
                         } else {
-                            opened.proto_label.to_string()
+                            proto_label.to_string()
                         };
                         w.start = cur_off;
                         w.end = seg_end;
@@ -782,7 +876,6 @@ where
                     const LOCAL_BATCH_BYTES: usize = 512 * 1024;
                     const LOCAL_BATCH_MAX_AGE: Duration = Duration::from_millis(150);
                     const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(10);
-                    let mut body = opened.response.into_body();
                     let mut write_offset = cur_off;
                     let mut batch_offset = cur_off;
                     let mut batch_buf = BytesMut::with_capacity(LOCAL_BATCH_BYTES);
@@ -795,27 +888,14 @@ where
                         if *cancel_rx.borrow() || *pause_rx.borrow() {
                             break;
                         }
-                        let frame_res = match tokio::time::timeout(IDLE_READ_TIMEOUT, body.frame()).await {
-                            Ok(Some(res)) => res,
-                            Ok(None) => break,
-                            Err(_) => {
+                        let mut data = match tokio::time::timeout(IDLE_READ_TIMEOUT, body.next_chunk()).await {
+                            Ok(Ok(Some(d))) => d,
+                            Ok(Ok(None)) => break,
+                            Ok(Err(())) | Err(_) => {
                                 stream_err = true;
                                 break;
                             }
                         };
-                        let frame = match frame_res {
-                            Ok(f) => f,
-                            Err(_) => {
-                                stream_err = true;
-                                break;
-                            }
-                        };
-                        let Ok(mut data) = frame.into_data() else {
-                            continue;
-                        };
-                        if data.is_empty() {
-                            continue;
-                        }
 
                         // Lock-free check of dynamically updated `seg.end` in case another worker stole our tail
                         let cur_end = seg_end_atomic.load(Ordering::Acquire);

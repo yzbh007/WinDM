@@ -320,6 +320,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             .add(DragValue::new(&mut app.settings.max_up_tasks).range(1..=10))
                                             .changed()
                                         {
+                                            app.runtime.enforce_seeding_limit(&mut app.tasks, &app.settings);
                                             app.save_settings();
                                         }
 

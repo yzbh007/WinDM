@@ -6,6 +6,7 @@ pub mod geoip;
 pub mod instance;
 pub mod secrets;
 pub mod sound;
+pub mod sys_proxy;
 pub mod telemetry;
 
 pub use clipboard::ClipboardWatcher;
@@ -16,4 +17,5 @@ pub use geoip::lookup_country_code;
 pub use instance::{SingleInstanceGuard, acquire_single_instance};
 pub use secrets::{protect_secret, unprotect_secret};
 pub use sound::play_completion_chime;
+pub use sys_proxy::resolve_system_proxy;
 pub use telemetry::{ProcessTelemetry, TelemetrySample};

@@ -1,9 +1,11 @@
 pub mod bitmap;
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use librqbit::limits::LimitsConfig;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session, SessionOptions,
     torrent_from_bytes,
@@ -168,11 +170,23 @@ pub struct BtManager {
     torrent_bytes: RwLock<HashMap<String, Vec<u8>>>,
 }
 
+fn bps_to_nonzero(bps: u64) -> Option<NonZeroU32> {
+    if bps == 0 {
+        None
+    } else {
+        NonZeroU32::new(bps.min(u32::MAX as u64) as u32)
+    }
+}
+
 impl BtManager {
-    pub async fn new(default_output_dir: PathBuf) -> Result<Self, BtEngineError> {
+    pub async fn new(default_output_dir: PathBuf, down_bps: u64, up_bps: u64) -> Result<Self, BtEngineError> {
         let _ = std::fs::create_dir_all(&default_output_dir);
         let opts = SessionOptions {
             persistence: None,
+            ratelimits: LimitsConfig {
+                download_bps: bps_to_nonzero(down_bps),
+                upload_bps: bps_to_nonzero(up_bps),
+            },
             ..Default::default()
         };
         let session = Session::new_with_opts(default_output_dir, opts)
@@ -187,6 +201,12 @@ impl BtManager {
             output_dirs: RwLock::new(HashMap::new()),
             torrent_bytes: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// Live-update global BT download and upload rate limits without restarting any torrent.
+    pub fn set_rate_limits(&self, down_bps: u64, up_bps: u64) {
+        self.session.ratelimits.set_download_bps(bps_to_nonzero(down_bps));
+        self.session.ratelimits.set_upload_bps(bps_to_nonzero(up_bps));
     }
 
     /// Real DHT routing table node count for the bottom status bar.

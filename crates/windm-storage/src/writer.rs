@@ -230,7 +230,7 @@ impl CoalescedFileWriter {
         let file = self.file;
 
         tokio::task::spawn_blocking(move || {
-            let _ = file.sync_data();
+            file.sync_data()?;
             drop(file);
 
             if let Some(parent) = final_path.parent()
@@ -363,7 +363,7 @@ pub fn is_safe_rel_path(rel: &str) -> bool {
     for comp in p.components() {
         match comp {
             Component::Normal(s) => {
-                if s.is_empty() {
+                if s.is_empty() || s.to_string_lossy().contains(':') {
                     return false;
                 }
                 has_normal = true;
@@ -651,12 +651,15 @@ fn move_single_file_with_policy(src: &Path, dst: &Path, policy: FileConflictPoli
     match policy {
         FileConflictPolicy::Overwrite => {
             if dst.is_dir() {
-                std::fs::remove_dir_all(dst)?;
+                // Never recursively delete a pre-existing user directory when a file collides with it.
+                let unique = pick_unique_path(dst);
+                rename_or_fallback(src, &unique)?;
+                Ok(Some(unique))
             } else {
                 std::fs::remove_file(dst)?;
+                rename_or_fallback(src, dst)?;
+                Ok(Some(dst.to_path_buf()))
             }
-            rename_or_fallback(src, dst)?;
-            Ok(Some(dst.to_path_buf()))
         }
         FileConflictPolicy::AutoRename => {
             let unique = pick_unique_path(dst);

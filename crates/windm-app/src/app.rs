@@ -246,6 +246,10 @@ impl WinDmApp {
         let default_dir = default_download_dir();
         let mut runtime = EngineRuntime::new();
         let (settings, mut tasks) = runtime.load_initial_state(default_dir, initial_lang);
+        let mut toasts = ToastQueue::default();
+        if let Some(warn) = runtime.take_startup_warning() {
+            toasts.push(warn);
+        }
 
         apply_language_and_fonts(&cc.egui_ctx, settings.language);
         let palette = apply_theme(&cc.egui_ctx, settings.theme);
@@ -284,7 +288,7 @@ impl WinDmApp {
             dragging_task_id: None,
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
-            toasts: ToastQueue::default(),
+            toasts,
             clipboard_watcher,
             global_down_history: vec![0.0; 120],
             global_up_history: vec![0.0; 120],

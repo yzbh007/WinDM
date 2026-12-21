@@ -304,7 +304,13 @@ where
 
         let wait = rate_limiter.reserve(n);
         if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+            let mut c_rx = cancel_rx.clone();
+            let mut p_rx = pause_rx.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = c_rx.changed() => continue,
+                _ = p_rx.changed() => continue,
+            }
         }
 
         let chunk = Bytes::copy_from_slice(&buf[..n]);
@@ -791,7 +797,13 @@ where
 
                     let wait = rate_limiter.reserve(to_write);
                     if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
+                        let mut c_rx = cancel_rx.clone();
+                        let mut p_rx = pause_rx.clone();
+                        tokio::select! {
+                            _ = tokio::time::sleep(wait) => {}
+                            _ = c_rx.changed() => break,
+                            _ = p_rx.changed() => break,
+                        }
                     }
 
                     let chunk = Bytes::copy_from_slice(&buf[..to_write]);

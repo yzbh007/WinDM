@@ -61,6 +61,12 @@ mod imp {
             while len < max_u16 && *ptr.add(len) != 0 {
                 len += 1;
             }
+            // If no NUL terminator was found within MAX_CLIPBOARD_U16, ignore oversized/unterminated data
+            // instead of returning a silently truncated URL.
+            if len == max_u16 && max_u16 == MAX_CLIPBOARD_U16 {
+                let _ = GlobalUnlock(hglobal);
+                return None;
+            }
             let slice = std::slice::from_raw_parts(ptr, len);
             let text = String::from_utf16_lossy(slice);
             let _ = GlobalUnlock(hglobal);

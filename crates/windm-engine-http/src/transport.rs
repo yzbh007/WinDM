@@ -54,6 +54,7 @@ struct H2PoolKey {
     host: String,
     port: u16,
     proxy: String,
+    slot: usize,
 }
 
 #[derive(Clone)]
@@ -304,6 +305,19 @@ pub async fn send_hyper_request(
     extra_headers: &HeaderMap,
     proxy: &ProxyConfig,
 ) -> Result<OpenedResponse, String> {
+    send_hyper_request_with_slot(initial_url, method, extra_headers, proxy, 0).await
+}
+
+/// Same as `send_hyper_request`, sharding the HTTP/2 connection pool by `slot` so
+/// parallel download workers keep independent TCP congestion windows while still
+/// reusing their own connection across retries and work-stealing requests.
+pub async fn send_hyper_request_with_slot(
+    initial_url: &str,
+    method: Method,
+    extra_headers: &HeaderMap,
+    proxy: &ProxyConfig,
+    slot: usize,
+) -> Result<OpenedResponse, String> {
     let mut current_url = initial_url.to_string();
     let mut current_method = method;
     let mut headers = extra_headers.clone();
@@ -353,6 +367,7 @@ pub async fn send_hyper_request(
             host: host.to_ascii_lowercase(),
             port,
             proxy: proxy.pool_key(),
+            slot,
         };
 
         // Fast path: reuse cached multiplexed HTTP/2 connection (P-01)

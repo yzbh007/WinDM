@@ -12,7 +12,9 @@ use tokio::sync::{Mutex, Notify, watch};
 use windm_core::{BucketState, ConnectionInfo, PreallocMode, RateLimiter, SegmentState, format_speed_mbps};
 use windm_storage::CoalescedFileWriter;
 
-use crate::transport::{ProxyConfig, basic_auth_header, send_hyper_request, try_http3_probe};
+use crate::transport::{
+    ProxyConfig, basic_auth_header, send_hyper_request, send_hyper_request_with_slot, try_http3_probe,
+};
 
 #[derive(Debug, Error)]
 pub enum HttpEngineError {
@@ -579,11 +581,18 @@ where
                     break;
                 }
 
+                // Register waiter BEFORE releasing `pool` lock to avoid lost wakeups (N-1)
+                let notified = work_notify.notified();
+                tokio::pin!(notified);
                 let (acquired, wait_more) = {
                     let mut guard = pool.lock().await;
                     match guard.acquire_or_steal(worker_idx) {
                         Some(pair) => (Some(pair), false),
-                        None => (None, guard.has_in_flight()),
+                        None if guard.has_in_flight() => {
+                            notified.as_mut().enable();
+                            (None, true)
+                        }
+                        None => (None, false),
                     }
                 };
                 let Some((seg_idx, is_stolen)) = acquired else {
@@ -591,7 +600,7 @@ where
                         let mut c_rx = cancel_rx.clone();
                         let mut p_rx = pause_rx.clone();
                         tokio::select! {
-                            _ = work_notify.notified() => {}
+                            _ = &mut notified => {}
                             _ = c_rx.changed() => {}
                             _ = p_rx.changed() => {}
                         }
@@ -646,22 +655,24 @@ where
                         }
                     }
 
-                    let opened = match send_hyper_request(&final_url, Method::GET, &headers, &proxy).await {
-                        Ok(o) => o,
-                        Err(e) => {
-                            retries += 1;
-                            if retries >= 4 {
-                                let mut guard = pool.lock().await;
-                                guard.assigned[seg_idx] = None;
-                                drop(guard);
-                                *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
-                                work_notify.notify_waiters();
-                                break;
+                    let opened =
+                        match send_hyper_request_with_slot(&final_url, Method::GET, &headers, &proxy, worker_idx).await
+                        {
+                            Ok(o) => o,
+                            Err(e) => {
+                                retries += 1;
+                                if retries >= 4 {
+                                    let mut guard = pool.lock().await;
+                                    guard.assigned[seg_idx] = None;
+                                    drop(guard);
+                                    *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
+                                    work_notify.notify_waiters();
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
+                                continue;
                             }
-                            tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
-                            continue;
-                        }
-                    };
+                        };
 
                     let status = opened.response.status();
                     // Automatic concurrency downgrade on 429 / 503
@@ -821,7 +832,13 @@ where
                         let len = data.len();
                         let wait = rate_limiter.reserve(len);
                         if !wait.is_zero() {
-                            tokio::time::sleep(wait).await;
+                            let mut c_rx = cancel_rx.clone();
+                            let mut p_rx = pause_rx.clone();
+                            tokio::select! {
+                                _ = tokio::time::sleep(wait) => {}
+                                _ = c_rx.changed() => break,
+                                _ = p_rx.changed() => break,
+                            }
                         }
 
                         if batch_buf.is_empty() {

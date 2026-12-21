@@ -39,6 +39,7 @@ pub fn sanitize_filename(raw: &str) -> String {
         } else {
             name = name.chars().take(MAX_FILENAME_CHARS).collect();
         }
+        name = name.trim_end_matches(['.', ' ']).to_string();
     }
 
     name
@@ -49,6 +50,8 @@ fn is_windows_reserved_name(stem: &str) -> bool {
     matches!(
         upper.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"

@@ -101,6 +101,8 @@ pub struct EngineRuntime {
     next_run_id: u64,
     active_io_workers: Arc<std::sync::atomic::AtomicUsize>,
     io_worker_done: Arc<tokio::sync::Notify>,
+    db_read_only: bool,
+    startup_warning: Option<String>,
 }
 
 impl EngineRuntime {
@@ -116,14 +118,19 @@ impl EngineRuntime {
             .expect("failed to start tokio runtime");
 
         let db_path = default_db_path();
-        let db = match StorageDb::open(&db_path) {
-            Ok(db) => db,
+        let (db, db_read_only, startup_warning) = match StorageDb::open(&db_path) {
+            Ok(db) => (db, false, None),
             Err(e) => {
-                eprintln!(
-                    "[WinDM] Failed to open SQLite DB at {}: {e}. Falling back to in-memory DB.",
+                let msg = format!(
+                    "数据库打开失败 ({}): {e}。当前为临时内存模式，改动不会保存",
                     db_path.display()
                 );
-                StorageDb::open_in_memory().expect("failed to open sqlite db")
+                eprintln!("[WinDM] {msg}");
+                (
+                    StorageDb::open_in_memory().expect("failed to open sqlite db"),
+                    true,
+                    Some(msg),
+                )
             }
         };
 
@@ -151,7 +158,13 @@ impl EngineRuntime {
             next_run_id: 1,
             active_io_workers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             io_worker_done: Arc::new(tokio::sync::Notify::new()),
+            db_read_only,
+            startup_warning,
         }
+    }
+
+    pub fn take_startup_warning(&mut self) -> Option<String> {
+        self.startup_warning.take()
     }
 
     fn alloc_run_id(&mut self) -> u64 {
@@ -171,16 +184,27 @@ impl EngineRuntime {
         format!("t{}", self.next_id_seq)
     }
 
-    pub fn load_initial_state(&self, default_dir: String, default_lang: Language) -> (AppSettings, Vec<Task>) {
-        let settings = self
-            .db
-            .load_settings()
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| AppSettings::with_defaults(default_dir, default_lang));
+    pub fn load_initial_state(&mut self, default_dir: String, default_lang: Language) -> (AppSettings, Vec<Task>) {
+        let settings = match self.db.load_settings() {
+            Ok(Some(s)) => s,
+            Ok(None) => AppSettings::with_defaults(default_dir, default_lang),
+            Err(e) => {
+                self.startup_warning
+                    .get_or_insert_with(|| format!("设置读取失败，已使用默认值: {e}"));
+                AppSettings::with_defaults(default_dir, default_lang)
+            }
+        };
         self.sync_rate_limit(&settings);
 
-        let mut tasks = self.db.load_tasks().unwrap_or_default();
+        let mut tasks = match self.db.load_tasks() {
+            Ok(list) => list,
+            Err(e) => {
+                self.db_read_only = true;
+                self.startup_warning
+                    .get_or_insert_with(|| format!("任务列表读取失败，已禁止覆盖写库以防数据丢失: {e}"));
+                Vec::new()
+            }
+        };
         for task in &mut tasks {
             if task.status == TaskStatus::Active {
                 task.down_speed = 0.0;
@@ -213,6 +237,9 @@ impl EngineRuntime {
     }
 
     pub fn save_tasks(&self, tasks: &[Task]) {
+        if self.db_read_only {
+            return;
+        }
         let _ = self.db.save_tasks_snapshot(tasks);
     }
 
@@ -334,12 +361,11 @@ impl EngineRuntime {
                     if self.is_stale_run(&task_id, run_id) {
                         continue;
                     }
+                    // N-2: Keep `t.status` as `Active` on app exit so `auto_resume` behaves
+                    // consistently on next launch regardless of whether workers exited within 3s.
                     let delta = self.take_elapsed_ms(&task_id);
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         Self::apply_elapsed_ms(t, delta);
-                        if t.status == TaskStatus::Active {
-                            t.status = TaskStatus::Paused;
-                        }
                         t.down_speed = 0.0;
                         t.connections.clear();
                     }
@@ -719,7 +745,8 @@ impl EngineRuntime {
             use_auth: task.use_auth,
             auth_user: task.auth_user.clone(),
             auth_pass: task.auth_pass.clone(),
-            resume_offset: task.downloaded_bytes,
+            // L-01: Use durable persisted segment offset instead of in-memory `downloaded_bytes`
+            resume_offset: task.segments.first().map(|s| s.downloaded).unwrap_or(0),
             threads: task.threads.max(1),
             existing_segments: task.segments.clone(),
         };

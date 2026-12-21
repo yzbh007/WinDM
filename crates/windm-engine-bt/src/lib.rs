@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use librqbit::limits::LimitsConfig;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session, SessionOptions,
-    torrent_from_bytes,
+    TorrentStatsState, torrent_from_bytes,
 };
 use thiserror::Error;
 use windm_core::{BucketState, ConnectionInfo, FileEntry, format_size_bytes};
@@ -667,12 +667,17 @@ impl BtManager {
             .ok()
             .and_then(|m| m.get(task_id).map(|p| p.to_string_lossy().into_owned()));
 
+        let downloaded_bytes = match stats.state {
+            TorrentStatsState::Initializing { .. } => 0,
+            _ => stats.progress_bytes,
+        };
+
         Some(BtTaskSnapshot {
             info_hash: handle.info_hash().as_string(),
             name: handle.name(),
             output_dir,
             total_bytes: stats.total_bytes,
-            downloaded_bytes: stats.progress_bytes,
+            downloaded_bytes,
             uploaded_bytes: stats.uploaded_bytes,
             down_speed_mbps,
             up_speed_mbps,

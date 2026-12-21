@@ -118,6 +118,7 @@ impl NewTaskModalState {
         self.torrent_file_size = 0;
         self.torrent_preview = None;
         self.torrent_error = None;
+        self.submit_error = None;
 
         match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > MAX_TORRENT_BYTES => {

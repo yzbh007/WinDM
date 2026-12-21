@@ -1139,6 +1139,7 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
                 task.seeding = !task.seeding;
                 if !task.seeding {
                     task.up_speed = 0.0;
+                    task.connections.clear();
                 }
                 let seeding = task.seeding;
                 let name = task.name.clone();

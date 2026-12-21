@@ -276,6 +276,7 @@ impl EngineRuntime {
                 if active_seeds > max_up {
                     t.seeding = false;
                     t.up_speed = 0.0;
+                    t.connections.clear();
                     self.set_bt_seeding(&t.id, false);
                 }
             }
@@ -1115,6 +1116,7 @@ impl EngineRuntime {
                                 // Never downgrade a completed file back to Failed on a seeding error
                                 t.seeding = false;
                                 t.up_speed = 0.0;
+                                t.connections.clear();
                                 toasts.push(format!("{}: {err}", t.name));
                                 need_save = true;
                                 continue;
@@ -1125,6 +1127,7 @@ impl EngineRuntime {
                             t.down_speed = 0.0;
                             t.up_speed = 0.0;
                             t.seeding = false;
+                            t.connections.clear();
                             t.error_msg = err;
                             need_reconcile = true;
                             need_save = true;
@@ -1282,6 +1285,7 @@ impl EngineRuntime {
                             t.down_speed = 0.0;
                             t.up_speed = 0.0;
                             t.seeding = false;
+                            t.connections.clear();
                             let lower = err.to_ascii_lowercase();
                             let is_locked = lower.contains("os error 32")
                                 || lower.contains("os error 5")
@@ -1302,6 +1306,10 @@ impl EngineRuntime {
                             t.completed_at = Some(now_unix_secs());
                             t.down_speed = 0.0;
                             t.seeding = seeding;
+                            if !seeding {
+                                t.up_speed = 0.0;
+                                t.connections.clear();
+                            }
                             t.refresh_file_presence();
                             t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             if settings.sound_notify {

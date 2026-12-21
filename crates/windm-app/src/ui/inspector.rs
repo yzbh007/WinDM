@@ -460,17 +460,24 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                         },
                     );
                     if has_url {
+                        let is_bt_torrent = task.proto == Protocol::Bt;
+                        let url_label_key = if is_bt_torrent {
+                            "inspector_torrent"
+                        } else {
+                            "inspector_url"
+                        };
                         ui.add_space(row_gap);
                         ui.allocate_ui_with_layout(
                             vec2(inner_w, meta_row_h),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = px(4.0);
+                                let reserve = if is_bt_torrent { 0.0 } else { px(26.0) };
                                 ui.scope(|ui| {
-                                    ui.set_max_width((inner_w - px(26.0)).max(80.0));
+                                    ui.set_max_width((inner_w - reserve).max(80.0));
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("{}: {}", t!("inspector_url"), task.url))
+                                            RichText::new(format!("{}: {}", t!(url_label_key), task.url))
                                                 .monospace()
                                                 .size(font_size::small())
                                                 .color(p.text_muted),
@@ -479,37 +486,39 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                                     );
                                 });
 
-                                let copy_id = ui.scope_id().with(("url_copied", &task.id));
-                                let now = ui.input(|i| i.time);
-                                let copied_at = ui.ctx().memory(|m| m.data.get_temp::<f64>(copy_id));
-                                let is_copied = copied_at.is_some_and(|t0| now >= t0 && (now - t0) < 1.5);
-                                if let Some(t0) = copied_at
-                                    && is_copied
-                                {
-                                    let rem = (1.5 - (now - t0)).max(0.05);
-                                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(rem));
-                                }
+                                if !is_bt_torrent {
+                                    let copy_id = ui.scope_id().with(("url_copied", &task.id));
+                                    let now = ui.input(|i| i.time);
+                                    let copied_at = ui.ctx().memory(|m| m.data.get_temp::<f64>(copy_id));
+                                    let is_copied = copied_at.is_some_and(|t0| now >= t0 && (now - t0) < 1.5);
+                                    if let Some(t0) = copied_at
+                                        && is_copied
+                                    {
+                                        let rem = (1.5 - (now - t0)).max(0.05);
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(rem));
+                                    }
 
-                                let (icon, fg, hover_fg, copy_tip) = if is_copied {
-                                    (Icon::Check, p.emerald, p.emerald, t!("inspector_copied"))
-                                } else {
-                                    (Icon::Copy, p.text_muted, p.sky, t!("inspector_copy_url"))
-                                };
-                                if icon_button(
-                                    ui,
-                                    icon,
-                                    vec2(px(18.0), px(18.0)),
-                                    fg,
-                                    hover_fg,
-                                    Color32::TRANSPARENT,
-                                    p.bg_elevated,
-                                    copy_tip.as_ref(),
-                                )
-                                .clicked()
-                                {
-                                    ui.ctx().copy_text(task.url.clone());
-                                    ui.ctx().memory_mut(|m| m.data.insert_temp(copy_id, now));
-                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(1550));
+                                    let (icon, fg, hover_fg, copy_tip) = if is_copied {
+                                        (Icon::Check, p.emerald, p.emerald, t!("inspector_copied"))
+                                    } else {
+                                        (Icon::Copy, p.text_muted, p.sky, t!("inspector_copy_url"))
+                                    };
+                                    if icon_button(
+                                        ui,
+                                        icon,
+                                        vec2(px(18.0), px(18.0)),
+                                        fg,
+                                        hover_fg,
+                                        Color32::TRANSPARENT,
+                                        p.bg_elevated,
+                                        copy_tip.as_ref(),
+                                    )
+                                    .clicked()
+                                    {
+                                        ui.ctx().copy_text(task.url.clone());
+                                        ui.ctx().memory_mut(|m| m.data.insert_temp(copy_id, now));
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1550));
+                                    }
                                 }
                             },
                         );
@@ -693,11 +702,16 @@ fn render_connections(app: &WinDmApp, ui: &mut Ui, task: &Task) {
         .spacing(vec2(px(22.0), px(7.0)))
         .min_col_width(px(60.0))
         .show(ui, |ui| {
+            let metric_col_key = if task.proto.is_p2p() {
+                "inspector_col_transferred"
+            } else {
+                "inspector_col_speed"
+            };
             for key in [
                 "inspector_col_id",
                 "inspector_col_addr",
                 "inspector_col_proto",
-                "inspector_col_speed",
+                metric_col_key,
                 "inspector_col_range",
                 "inspector_col_state",
             ] {

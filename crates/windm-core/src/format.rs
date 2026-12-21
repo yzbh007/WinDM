@@ -1,11 +1,24 @@
 use crate::model::{Task, TaskStatus};
 
-/// Format size from MB into MB or GB string.
+/// Format size from MB into B, KB, MB, or GB string.
 pub fn format_size_mb(mb: f64) -> String {
+    if !mb.is_finite() || mb <= 0.0 {
+        return "0 MB".to_string();
+    }
     if mb >= 1024.0 {
         format!("{:.2} GB", mb / 1024.0)
+    } else if mb >= 1.0 {
+        format!("{:.0} MB", mb)
     } else {
-        format!("{:.0} MB", mb.max(0.0))
+        let kb = mb * 1024.0;
+        if kb >= 1023.5 {
+            "1 MB".to_string()
+        } else if kb >= 1.0 {
+            format!("{:.0} KB", kb)
+        } else {
+            let bytes = (kb * 1024.0).round().max(1.0) as u64;
+            format!("{bytes} B")
+        }
     }
 }
 
@@ -74,5 +87,15 @@ mod tests {
         assert_eq!(format_speed_mbps(0.78), "799 KB/s");
         assert_eq!(format_speed_mbps(96.2), "96.2 MB/s");
         assert_eq!(format_speed_mbps(1126.4), "1.10 GB/s");
+    }
+
+    #[test]
+    fn adaptive_size_units_from_mb() {
+        assert_eq!(format_size_mb(0.0), "0 MB");
+        assert_eq!(format_size_mb(512.0 / (1024.0 * 1024.0)), "512 B");
+        assert_eq!(format_size_mb(4.05 / 1024.0), "4 KB");
+        assert_eq!(format_size_mb(1023.9 / 1024.0), "1 MB");
+        assert_eq!(format_size_mb(12.3), "12 MB");
+        assert_eq!(format_size_mb(2048.0), "2.00 GB");
     }
 }

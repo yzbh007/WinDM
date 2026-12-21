@@ -274,15 +274,21 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             app.new_task_modal.single_probe.state = UrlProbeState::Idle;
 
                             // Auto-populate inline credentials (e.g. ftp://user:pass@host/file)
+                            // and immediately strip userinfo from the in-memory URL (N3-1 / 3.3).
                             if matches!(detected, Some(Protocol::Http | Protocol::Ftp))
-                                && let Ok(parsed) = url::Url::parse(&normalize_download_url(&single_url))
+                                && let Ok(mut parsed) = url::Url::parse(&normalize_download_url(&single_url))
                             {
                                 let u = parsed.username();
-                                let pw = parsed.password().unwrap_or("");
-                                if !u.is_empty() || !pw.is_empty() {
+                                let pw = parsed.password();
+                                if !u.is_empty() || pw.is_some() {
                                     app.new_task_modal.use_auth = true;
                                     app.new_task_modal.auth_user = u.to_string();
-                                    app.new_task_modal.auth_pass = pw.to_string();
+                                    app.new_task_modal.auth_pass = pw.unwrap_or("").to_string();
+                                    let _ = parsed.set_username("");
+                                    let _ = parsed.set_password(None);
+                                    let stripped: String = parsed.into();
+                                    app.new_task_modal.urls_text = stripped.clone();
+                                    app.new_task_modal.single_probe.target_url = stripped;
                                 }
                             }
                         }

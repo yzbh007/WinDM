@@ -235,8 +235,12 @@ impl CoalescedFileWriter {
         let last_sync = Arc::clone(&self.last_sync);
         let dirty = Arc::clone(&self.dirty_since_sync);
         tokio::task::spawn_blocking(move || {
-            file.sync_data()?;
-            dirty.store(false, Ordering::Release);
+            // Clear dirty flag BEFORE syncing so a concurrent flush sets it back to true.
+            dirty.swap(false, Ordering::AcqRel);
+            if let Err(e) = file.sync_data() {
+                dirty.store(true, Ordering::Release);
+                return Err(e);
+            }
             if let Ok(mut t) = last_sync.lock() {
                 *t = Instant::now();
             }
@@ -770,12 +774,14 @@ fn move_dir_contents_with_policy(src_dir: &Path, dst_dir: &Path, policy: FileCon
         if src_path.is_dir() {
             if !dst_path.exists() {
                 rename_or_fallback(&src_path, &dst_path)?;
+                mark_motw_recursive(&dst_path);
             } else if dst_path.is_dir() {
                 move_dir_contents_with_policy(&src_path, &dst_path, policy)?;
                 let _ = std::fs::remove_dir(&src_path);
             } else if policy == FileConflictPolicy::Overwrite {
                 std::fs::remove_file(&dst_path)?;
                 rename_or_fallback(&src_path, &dst_path)?;
+                mark_motw_recursive(&dst_path);
             }
         } else {
             let _ = move_single_file_with_policy(&src_path, &dst_path, policy)?;

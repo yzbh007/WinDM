@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,8 @@ pub struct CoalescedFileWriter {
     /// Sorted, merged half-open byte intervals `[start, end)` known to be written to OS via `write_all_at`.
     durable_ranges: Arc<StdMutex<Vec<(u64, u64)>>>,
     last_flush: Arc<StdMutex<Instant>>,
+    last_sync: Arc<StdMutex<Instant>>,
+    dirty_since_sync: Arc<AtomicBool>,
 }
 
 struct CoalesceBuffer {
@@ -71,6 +74,8 @@ impl CoalescedFileWriter {
             max_buffer_bytes,
             durable_ranges: Arc::new(StdMutex::new(Vec::new())),
             last_flush: Arc::new(StdMutex::new(Instant::now())),
+            last_sync: Arc::new(StdMutex::new(Instant::now())),
+            dirty_since_sync: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -170,6 +175,7 @@ impl CoalescedFileWriter {
         let file = Arc::clone(&self.file);
         let durable_ranges = Arc::clone(&self.durable_ranges);
         let last_flush = Arc::clone(&self.last_flush);
+        let dirty_since_sync = Arc::clone(&self.dirty_since_sync);
         tokio::task::spawn_blocking(move || {
             // Sort by file offset so sequential disk writes coalesce into large contiguous I/O ops
             chunks.sort_by_key(|(off, _)| *off);
@@ -206,12 +212,13 @@ impl CoalescedFileWriter {
                 written_intervals.push((start, start.saturating_add(run_buf.len() as u64)));
             }
 
-            if !written_intervals.is_empty()
-                && let Ok(mut ranges) = durable_ranges.lock()
-            {
-                for (s, e) in written_intervals {
-                    merge_interval(&mut ranges, s, e);
+            if !written_intervals.is_empty() {
+                if let Ok(mut ranges) = durable_ranges.lock() {
+                    for (s, e) in written_intervals {
+                        merge_interval(&mut ranges, s, e);
+                    }
                 }
+                dirty_since_sync.store(true, Ordering::Release);
             }
             if let Ok(mut t) = last_flush.lock() {
                 *t = Instant::now();
@@ -225,9 +232,36 @@ impl CoalescedFileWriter {
     /// Sync flushed data to disk (called on pause/exit so power loss cannot leave zeroed holes).
     pub async fn sync_data(&self) -> io::Result<()> {
         let file = Arc::clone(&self.file);
-        tokio::task::spawn_blocking(move || file.sync_data())
-            .await
-            .map_err(io::Error::other)?
+        let last_sync = Arc::clone(&self.last_sync);
+        let dirty = Arc::clone(&self.dirty_since_sync);
+        tokio::task::spawn_blocking(move || {
+            file.sync_data()?;
+            dirty.store(false, Ordering::Release);
+            if let Ok(mut t) = last_sync.lock() {
+                *t = Instant::now();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    /// Periodically sync flushed data to disk if dirty and `max_age` has elapsed (e.g. 30s).
+    /// Zero overhead when clean or called more frequently than `max_age`.
+    pub async fn sync_if_stale(&self, max_age: Duration) -> io::Result<bool> {
+        if !self.dirty_since_sync.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let stale = self
+            .last_sync
+            .lock()
+            .map(|t| t.elapsed() >= max_age)
+            .unwrap_or(false);
+        if !stale {
+            return Ok(false);
+        }
+        self.sync_data().await?;
+        Ok(true)
     }
 
     /// Flush, sync, close, and rename `.part` to final destination.
@@ -268,6 +302,18 @@ fn write_mark_of_the_web(path: &Path) {
 
 #[cfg(not(windows))]
 fn write_mark_of_the_web(_path: &Path) {}
+
+fn mark_motw_recursive(path: &Path) {
+    if path.is_file() {
+        write_mark_of_the_web(path);
+    } else if path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            mark_motw_recursive(&entry.path());
+        }
+    }
+}
 
 /// Insert and coalesce half-open interval `[start, end)` into a sorted, non-overlapping slice.
 fn merge_interval(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
@@ -338,11 +384,13 @@ pub fn move_part_to_final(part_path: &Path, final_path: &Path) -> io::Result<()>
     }
     match std::fs::rename(part_path, final_path) {
         Ok(()) => {
+            write_mark_of_the_web(final_path);
             prune_empty_temp_dir(part_path);
             Ok(())
         }
         Err(e) if is_cross_device_error(&e) => {
             std::fs::copy(part_path, final_path)?;
+            write_mark_of_the_web(final_path);
             let _ = std::fs::remove_file(part_path);
             prune_empty_temp_dir(part_path);
             Ok(())
@@ -565,6 +613,7 @@ pub fn move_bt_staging_to_final(
         if src.is_dir() {
             if !dst.exists() {
                 rename_or_fallback(&src, &dst)?;
+                mark_motw_recursive(&dst);
                 if final_path.is_none() {
                     final_path = Some(dst.clone());
                 }
@@ -577,6 +626,7 @@ pub fn move_bt_staging_to_final(
                         if dst.is_file() {
                             std::fs::remove_file(&dst)?;
                             rename_or_fallback(&src, &dst)?;
+                            mark_motw_recursive(&dst);
                         } else {
                             move_dir_contents_with_policy(&src, &dst, FileConflictPolicy::Overwrite)?;
                         }
@@ -590,6 +640,7 @@ pub fn move_bt_staging_to_final(
                     FileConflictPolicy::AutoRename => {
                         let unique = pick_unique_path(&dst);
                         rename_or_fallback(&src, &unique)?;
+                        mark_motw_recursive(&unique);
                         if final_path.is_none() {
                             final_path = Some(unique.clone());
                         }
@@ -616,6 +667,7 @@ pub fn move_bt_staging_to_final(
             // Top-level file (single-file torrent or loose file)
             if !dst.exists() {
                 rename_or_fallback(&src, &dst)?;
+                write_mark_of_the_web(&dst);
                 if final_path.is_none() {
                     final_path = Some(dst);
                 }
@@ -627,6 +679,7 @@ pub fn move_bt_staging_to_final(
                             // torrent collides with its name; fall back to a unique filename instead.
                             let unique = pick_unique_path(&dst);
                             rename_or_fallback(&src, &unique)?;
+                            write_mark_of_the_web(&unique);
                             if final_path.is_none() {
                                 final_path = Some(unique);
                             }
@@ -634,6 +687,7 @@ pub fn move_bt_staging_to_final(
                         } else {
                             std::fs::remove_file(&dst)?;
                             rename_or_fallback(&src, &dst)?;
+                            write_mark_of_the_web(&dst);
                             if final_path.is_none() {
                                 final_path = Some(dst);
                             }
@@ -642,6 +696,7 @@ pub fn move_bt_staging_to_final(
                     FileConflictPolicy::AutoRename => {
                         let unique = pick_unique_path(&dst);
                         rename_or_fallback(&src, &unique)?;
+                        write_mark_of_the_web(&unique);
                         if final_path.is_none() {
                             final_path = Some(unique);
                         }
@@ -678,6 +733,7 @@ fn move_single_file_with_policy(src: &Path, dst: &Path, policy: FileConflictPoli
     }
     if !dst.exists() {
         rename_or_fallback(src, dst)?;
+        write_mark_of_the_web(dst);
         return Ok(Some(dst.to_path_buf()));
     }
     match policy {
@@ -686,16 +742,19 @@ fn move_single_file_with_policy(src: &Path, dst: &Path, policy: FileConflictPoli
                 // Never recursively delete a pre-existing user directory when a file collides with it.
                 let unique = pick_unique_path(dst);
                 rename_or_fallback(src, &unique)?;
+                write_mark_of_the_web(&unique);
                 Ok(Some(unique))
             } else {
                 std::fs::remove_file(dst)?;
                 rename_or_fallback(src, dst)?;
+                write_mark_of_the_web(dst);
                 Ok(Some(dst.to_path_buf()))
             }
         }
         FileConflictPolicy::AutoRename => {
             let unique = pick_unique_path(dst);
             rename_or_fallback(src, &unique)?;
+            write_mark_of_the_web(&unique);
             Ok(Some(unique))
         }
         FileConflictPolicy::Skip => Ok(Some(dst.to_path_buf())),

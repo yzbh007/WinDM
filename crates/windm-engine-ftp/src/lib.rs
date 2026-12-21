@@ -322,6 +322,7 @@ where
         let dt = win_start.elapsed().as_secs_f64();
         if dt >= 0.25 {
             let _ = writer.flush_if_stale(Duration::from_secs(5)).await;
+            let _ = writer.sync_if_stale(Duration::from_secs(30)).await;
             let speed_mbps = (win_bytes as f64 / dt) / (1024.0 * 1024.0);
             win_bytes = 0;
             win_start = Instant::now();
@@ -620,6 +621,7 @@ where
                 break;
             }
             let _ = prog_writer.flush_if_stale(Duration::from_secs(5)).await;
+            let _ = prog_writer.sync_if_stale(Duration::from_secs(30)).await;
             let update = {
                 let guard = prog_state.lock().expect("ftp state lock");
                 let dl: u64 = guard.segments.iter().map(|s| s.downloaded).sum();

@@ -550,6 +550,7 @@ where
             while !done_flag.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 let _ = writer.flush_if_stale(PERIODIC_FLUSH_AGE).await;
+                let _ = writer.sync_if_stale(Duration::from_secs(30)).await;
                 let now = Instant::now();
                 let delta = bytes_since_tick.swap(0, Ordering::Relaxed);
                 samples.push_back((now, delta));

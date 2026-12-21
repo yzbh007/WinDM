@@ -197,6 +197,11 @@ impl EngineRuntime {
                 AppSettings::with_defaults(default_dir, default_lang)
             }
         };
+        if settings.proxy_mode == windm_core::ProxyMode::Ftp {
+            settings.proxy_mode = windm_core::ProxyMode::None;
+            self.startup_warning
+                .get_or_insert_with(|| "已将暂不支持的 FTP 代理自动重置为直连模式".to_string());
+        }
         if !settings.proxy_pass.is_empty() {
             settings.proxy_pass = unprotect_secret(&settings.proxy_pass);
         }
@@ -212,6 +217,18 @@ impl EngineRuntime {
             }
         };
         for task in &mut tasks {
+            if url_has_userinfo(&task.url)
+                && let Ok(mut parsed) = url::Url::parse(&task.url)
+            {
+                if !task.use_auth && (!parsed.username().is_empty() || parsed.password().is_some()) {
+                    task.use_auth = true;
+                    task.auth_user = parsed.username().to_string();
+                    task.auth_pass = parsed.password().unwrap_or("").to_string();
+                }
+                let _ = parsed.set_username("");
+                let _ = parsed.set_password(None);
+                task.url = parsed.into();
+            }
             if !task.auth_pass.is_empty() {
                 task.auth_pass = unprotect_secret(&task.auth_pass);
             }
@@ -321,7 +338,7 @@ impl EngineRuntime {
                     }
                     let mut c = t.clone();
                     if has_userinfo && let Ok(mut parsed) = url::Url::parse(&c.url) {
-                        if !c.use_auth && !parsed.username().is_empty() {
+                        if !c.use_auth && (!parsed.username().is_empty() || parsed.password().is_some()) {
                             c.use_auth = true;
                             c.auth_user = parsed.username().to_string();
                             c.auth_pass = parsed.password().unwrap_or("").to_string();

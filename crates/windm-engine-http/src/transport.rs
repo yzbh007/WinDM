@@ -53,15 +53,15 @@ impl ProxyConfig {
                 if !h.contains('.') || h == "localhost" {
                     return true;
                 }
-            } else if let Some(suffix) = rule.strip_prefix('*') {
-                if h.ends_with(suffix) {
-                    return true;
-                }
-            } else if let Some(prefix) = rule.strip_suffix('*') {
-                if h.starts_with(prefix) {
-                    return true;
-                }
-            } else if h == *rule {
+                continue;
+            }
+            // Strip optional scheme (`http://`) and port (`:8080`) from rule pattern
+            let r = rule
+                .strip_prefix("http://")
+                .or_else(|| rule.strip_prefix("https://"))
+                .unwrap_or(rule);
+            let r = r.split(':').next().unwrap_or(r);
+            if !r.is_empty() && wildcard_match(r, &h) {
                 return true;
             }
         }
@@ -699,17 +699,29 @@ pub async fn send_h3_request_with_slot(
 
     let mut stream = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, entry.send_req.send_request(req))
         .await
-        .map_err(|_| "HTTP/3 send_request timed out".to_string())?
+        .map_err(|_| {
+            entry.alive.store(false, std::sync::atomic::Ordering::Release);
+            "HTTP/3 send_request timed out".to_string()
+        })?
         .map_err(|e| {
             entry.alive.store(false, std::sync::atomic::Ordering::Release);
             format!("HTTP/3 send_request failed: {e}")
         })?;
-    stream.finish().await.map_err(|e| format!("HTTP/3 finish failed: {e}"))?;
+    stream.finish().await.map_err(|e| {
+        entry.alive.store(false, std::sync::atomic::Ordering::Release);
+        format!("HTTP/3 finish failed: {e}")
+    })?;
 
     let resp = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, stream.recv_response())
         .await
-        .map_err(|_| "HTTP/3 response headers timed out".to_string())?
-        .map_err(|e| format!("HTTP/3 recv_response failed: {e}"))?;
+        .map_err(|_| {
+            entry.alive.store(false, std::sync::atomic::Ordering::Release);
+            "HTTP/3 response headers timed out".to_string()
+        })?
+        .map_err(|e| {
+            entry.alive.store(false, std::sync::atomic::Ordering::Release);
+            format!("HTTP/3 recv_response failed: {e}")
+        })?;
 
     let status = resp.status();
     if status.is_redirection() {
@@ -732,6 +744,36 @@ pub struct UrlProbeInfo {
     pub status_code: u16,
     pub is_torrent: bool,
     pub suggested_filename: Option<String>,
+}
+
+/// Match ASCII glob pattern supporting `*` anywhere (e.g. `192.168.*.*`, `*.lan`).
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn parse_content_range_total(val: &str) -> Option<u64> {
@@ -822,21 +864,19 @@ pub async fn probe_http_url(
         return Err(format!("HTTP {} {reason}", final_status.as_u16()).trim().to_string());
     }
 
-    let server_ip = if !proxy.is_active() {
+    // Avoid local DNS lookup when routing through a proxy to prevent DNS leaks (S-04).
+    let server_ip = if !proxy.is_active()
+        || Url::parse(&opened.final_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| proxy.should_bypass(h)))
+            .unwrap_or(false)
+    {
         opened
             .peer_addr
             .parse::<SocketAddr>()
             .ok()
             .map(|a| a.ip())
             .or_else(|| opened.peer_addr.parse::<std::net::IpAddr>().ok())
-    } else if let Ok(parsed) = Url::parse(&opened.final_url)
-        && let Some(host) = parsed.host_str()
-    {
-        let port = parsed.port_or_known_default().unwrap_or(80);
-        tokio::net::lookup_host((host, port))
-            .await
-            .ok()
-            .and_then(|mut it| it.next().map(|a| a.ip()))
     } else {
         None
     };
@@ -928,5 +968,36 @@ pub async fn fetch_http_bytes(
         Ok(Ok(())) => Ok(out),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("Torrent download timed out".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod wildcard_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_bypass_supports_middle_wildcards() {
+        let proxy = ProxyConfig {
+            mode: ProxyMode::Http,
+            host: "127.0.0.1".into(),
+            port: 7890,
+            user: String::new(),
+            pass: String::new(),
+            bypass: vec![
+                "<local>".into(),
+                "192.168.*.*".into(),
+                "10.*.1.*".into(),
+                "*.lan".into(),
+                "http://internal.corp:8080".into(),
+            ],
+        };
+        assert!(proxy.should_bypass("localhost"));
+        assert!(proxy.should_bypass("nas"));
+        assert!(proxy.should_bypass("192.168.1.50"));
+        assert!(proxy.should_bypass("10.2.1.9"));
+        assert!(proxy.should_bypass("files.lan"));
+        assert!(proxy.should_bypass("internal.corp"));
+        assert!(!proxy.should_bypass("example.com"));
+        assert!(!proxy.should_bypass("10.2.2.9"));
     }
 }

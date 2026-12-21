@@ -269,6 +269,7 @@ where
         }
         if *pause_rx.borrow() {
             let _ = writer.flush().await;
+            let _ = writer.sync_data().await;
             let dur = writer.durable_prefix_len(0, if total_bytes > 0 { total_bytes - 1 } else { u64::MAX });
             let segs = if total_bytes > 0 {
                 vec![SegmentState {
@@ -898,6 +899,9 @@ where
     let _ = prog_handle.await;
 
     let flush_res = writer.flush().await;
+    if *pause_rx.borrow() && flush_res.is_ok() {
+        let _ = writer.sync_data().await;
+    }
 
     let (all_done, live_dl, durable_segs, last_err) = {
         let guard = state.lock().expect("ftp state lock");

@@ -1,3 +1,19 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemProxyInfo {
+    pub host: String,
+    pub port: u16,
+    pub bypass: Vec<String>,
+}
+
+/// Parse a Windows `ProxyOverride` registry string (semicolon-separated patterns like
+/// `"localhost;127.*;*.lan;<local>"`).
+pub fn parse_proxy_override(raw: &str) -> Vec<String> {
+    raw.split(';')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// Parse a Windows `ProxyServer` registry string (e.g. `"127.0.0.1:7890"` or
 /// `"http=127.0.0.1:7890;https=127.0.0.1:7891"`) into `(host, port)`.
 pub fn parse_proxy_server_string(raw: &str) -> Option<(String, u16)> {
@@ -46,11 +62,46 @@ mod imp {
     };
     use windows::core::PCWSTR;
 
-    use super::parse_proxy_server_string;
+    use super::{SystemProxyInfo, parse_proxy_override, parse_proxy_server_string};
 
-    /// Read the current user's Windows system HTTP proxy from Internet Settings.
+    unsafe fn query_reg_string(hkey: HKEY, name: &str) -> Option<String> {
+        let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buf_len: u32 = 0;
+        let mut str_type = REG_SZ;
+        let query_len = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&mut str_type),
+                None,
+                Some(&mut buf_len),
+            )
+        };
+        if query_len.is_err() || buf_len == 0 || buf_len > 8192 {
+            return None;
+        }
+        let mut buf = vec![0u16; (buf_len as usize).div_ceil(2)];
+        let query_val = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&mut str_type),
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut buf_len),
+            )
+        };
+        if query_val.is_err() {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    /// Read the current user's Windows system HTTP proxy and bypass list from Internet Settings.
     /// Returns `None` when system proxy is disabled or unparseable.
-    pub fn resolve_system_proxy() -> Option<(String, u16)> {
+    pub fn resolve_system_proxy() -> Option<SystemProxyInfo> {
         let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -79,39 +130,12 @@ mod imp {
                 return None;
             }
 
-            let server_name: Vec<u16> = "ProxyServer".encode_utf16().chain(std::iter::once(0)).collect();
-            let mut buf_len: u32 = 0;
-            let mut str_type = REG_SZ;
-            let query_len = unsafe {
-                RegQueryValueExW(
-                    hkey,
-                    PCWSTR(server_name.as_ptr()),
-                    None,
-                    Some(&mut str_type),
-                    None,
-                    Some(&mut buf_len),
-                )
-            };
-            if query_len.is_err() || buf_len == 0 || buf_len > 4096 {
-                return None;
-            }
-            let mut buf = vec![0u16; (buf_len as usize).div_ceil(2)];
-            let query_val = unsafe {
-                RegQueryValueExW(
-                    hkey,
-                    PCWSTR(server_name.as_ptr()),
-                    None,
-                    Some(&mut str_type),
-                    Some(buf.as_mut_ptr().cast()),
-                    Some(&mut buf_len),
-                )
-            };
-            if query_val.is_err() {
-                return None;
-            }
-            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            let raw = String::from_utf16_lossy(&buf[..end]);
-            parse_proxy_server_string(&raw)
+            let raw = unsafe { query_reg_string(hkey, "ProxyServer")? };
+            let (host, port) = parse_proxy_server_string(&raw)?;
+            let bypass = unsafe { query_reg_string(hkey, "ProxyOverride") }
+                .map(|s| parse_proxy_override(&s))
+                .unwrap_or_default();
+            Some(SystemProxyInfo { host, port, bypass })
         })();
 
         unsafe {
@@ -123,7 +147,9 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn resolve_system_proxy() -> Option<(String, u16)> {
+    use super::SystemProxyInfo;
+
+    pub fn resolve_system_proxy() -> Option<SystemProxyInfo> {
         None
     }
 }
@@ -150,5 +176,13 @@ mod tests {
         );
         assert_eq!(parse_proxy_server_string(""), None);
         assert_eq!(parse_proxy_server_string("invalid"), None);
+    }
+
+    #[test]
+    fn parses_proxy_override_list() {
+        assert_eq!(
+            parse_proxy_override("localhost; 127.*; *.LAN; <local>;"),
+            vec!["localhost", "127.*", "*.lan", "<local>"]
+        );
     }
 }

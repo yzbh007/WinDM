@@ -464,14 +464,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     ];
                                     ui.columns(5, |cols| {
                                         for (idx, (mode, label)) in modes.iter().enumerate() {
+                                            let unsupported = *mode == ProxyMode::Ftp;
                                             let active = app.settings.proxy_mode == *mode;
                                             let col_ui = &mut cols[idx];
                                             let desired = vec2(col_ui.available_width(), px(32.0));
-                                            let (rect, resp) = col_ui.allocate_exact_size(desired, Sense::click());
+                                            let sense = if unsupported { Sense::hover() } else { Sense::click() };
+                                            let (rect, resp) = col_ui.allocate_exact_size(desired, sense);
                                             if col_ui.is_rect_visible(rect) {
                                                 let fill = if active {
                                                     p.alpha(p.sky_btn, 36)
-                                                } else if resp.hovered() {
+                                                } else if !unsupported && resp.hovered() {
                                                     p.bg_elevated
                                                 } else {
                                                     p.bg_card
@@ -484,15 +486,24 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                     stroke,
                                                     egui::StrokeKind::Inside,
                                                 );
+                                                let text_color = if unsupported {
+                                                    p.text_muted
+                                                } else if active {
+                                                    p.sky
+                                                } else {
+                                                    p.text_secondary
+                                                };
                                                 col_ui.painter().text(
                                                     rect.center(),
                                                     egui::Align2::CENTER_CENTER,
                                                     label.as_ref(),
                                                     egui::FontId::proportional(font_size::button()),
-                                                    if active { p.sky } else { p.text_secondary },
+                                                    text_color,
                                                 );
                                             }
-                                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            if unsupported {
+                                                resp.on_hover_text("暂不支持传统 FTP 代理，请使用 HTTP 或 SOCKS5 代理");
+                                            } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                                 app.settings.proxy_mode = *mode;
                                                 app.save_settings();
                                             }

@@ -270,13 +270,17 @@ pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
+        let explorer_exe = std::env::var_os("WINDIR")
+            .map(|w| std::path::PathBuf::from(w).join("explorer.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\explorer.exe"));
+
         if !file_missing && path.exists() {
             // Must use raw_arg so `/select,"path"` isn't wrapped as `"/select,path"` (which Explorer ignores!)
-            let _ = Command::new("explorer.exe")
+            let _ = Command::new(&explorer_exe)
                 .raw_arg(format!("/select,\"{normalized}\""))
                 .spawn();
         } else if Path::new(&parent_dir).exists() {
-            let _ = Command::new("explorer.exe")
+            let _ = Command::new(&explorer_exe)
                 .raw_arg(format!("\"{parent_dir}\""))
                 .spawn();
         }

@@ -1030,6 +1030,9 @@ where
 
     // Flush before emitting final snapshot so persisted durable_segments include all written bytes (L-01)
     let flush_res = writer.flush().await;
+    if *pause_rx.borrow() && flush_res.is_ok() {
+        let _ = writer.sync_data().await;
+    }
 
     // Emit final snapshot before checking pause/cancel/finalize
     {

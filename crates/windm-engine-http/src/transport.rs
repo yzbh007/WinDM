@@ -24,6 +24,7 @@ pub struct ProxyConfig {
     pub port: u16,
     pub user: String,
     pub pass: String,
+    pub bypass: Vec<String>,
 }
 
 impl ProxyConfig {
@@ -34,11 +35,37 @@ impl ProxyConfig {
             port: port.trim().parse().unwrap_or(7890),
             user: user.to_string(),
             pass: pass.to_string(),
+            bypass: Vec::new(),
         }
     }
 
     pub fn is_active(&self) -> bool {
         matches!(self.mode, ProxyMode::Http | ProxyMode::Socks5) && !self.host.is_empty()
+    }
+
+    pub fn should_bypass(&self, host: &str) -> bool {
+        if self.bypass.is_empty() {
+            return false;
+        }
+        let h = host.trim().to_ascii_lowercase();
+        for rule in &self.bypass {
+            if rule == "<local>" {
+                if !h.contains('.') || h == "localhost" {
+                    return true;
+                }
+            } else if let Some(suffix) = rule.strip_prefix('*') {
+                if h.ends_with(suffix) {
+                    return true;
+                }
+            } else if let Some(prefix) = rule.strip_suffix('*') {
+                if h.starts_with(prefix) {
+                    return true;
+                }
+            } else if h == *rule {
+                return true;
+            }
+        }
+        false
     }
 
     fn pool_key(&self) -> String {
@@ -137,7 +164,8 @@ pub async fn test_proxy_connectivity(proxy: &ProxyConfig) -> Result<u64, String>
 }
 
 async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpStream, String, u64), String> {
-    if proxy.mode == ProxyMode::Socks5 && !proxy.host.is_empty() {
+    let bypassed = proxy.should_bypass(host);
+    if !bypassed && proxy.mode == ProxyMode::Socks5 && !proxy.host.is_empty() {
         let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
         let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
             .await
@@ -151,7 +179,7 @@ async fn connect_tcp(host: &str, port: u16, proxy: &ProxyConfig) -> Result<(TcpS
         return Ok((s, peer, tcp_rtt_ms));
     }
 
-    if proxy.mode == ProxyMode::Http && !proxy.host.is_empty() {
+    if !bypassed && proxy.mode == ProxyMode::Http && !proxy.host.is_empty() {
         let proxy_addr = format!("{}:{}", proxy.host, proxy.port);
         let mut s = tokio::time::timeout(Duration::from_secs(12), TcpStream::connect(&proxy_addr))
             .await
@@ -363,10 +391,15 @@ pub async fn send_hyper_request_with_slot(
                 .map_err(|e| format!("Failed to build request: {e}"))
         };
 
+        let effective_proxy_key = if proxy.should_bypass(&host) {
+            String::new()
+        } else {
+            proxy.pool_key()
+        };
         let pool_key = H2PoolKey {
             host: host.to_ascii_lowercase(),
             port,
-            proxy: proxy.pool_key(),
+            proxy: effective_proxy_key,
             slot,
         };
 

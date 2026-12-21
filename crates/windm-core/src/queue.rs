@@ -74,11 +74,20 @@ pub fn reorder_task(tasks: &mut Vec<Task>, from_id: &str, target_id: &str, inser
         return None;
     }
     let from_idx = tasks.iter().position(|t| t.id == from_id)?;
+    let target_idx = tasks.iter().position(|t| t.id == target_id)?;
     let moved = tasks.remove(from_idx);
     let moved_name = moved.name.clone();
 
-    let target_idx = tasks.iter().position(|t| t.id == target_id)?;
-    let insert_idx = if insert_before { target_idx } else { target_idx + 1 };
+    let adjusted_target = if from_idx < target_idx {
+        target_idx - 1
+    } else {
+        target_idx
+    };
+    let insert_idx = if insert_before {
+        adjusted_target
+    } else {
+        adjusted_target + 1
+    };
     tasks.insert(insert_idx.min(tasks.len()), moved);
     Some(moved_name)
 }
@@ -114,5 +123,15 @@ mod tests {
         let pos5 = engine.tasks.iter().position(|t| t.id == "t5").unwrap();
         let pos4 = engine.tasks.iter().position(|t| t.id == "t4").unwrap();
         assert_eq!(pos5 + 1, pos4);
+    }
+
+    #[test]
+    fn reorder_task_missing_target_does_not_drop_task() {
+        let mut engine = MockEngine::new("C:\\Downloads");
+        let before = engine.tasks.len();
+        let src_id = engine.tasks[0].id.clone();
+        assert!(reorder_task(&mut engine.tasks, &src_id, "does_not_exist", true).is_none());
+        assert_eq!(engine.tasks.len(), before);
+        assert!(engine.tasks.iter().any(|t| t.id == src_id));
     }
 }

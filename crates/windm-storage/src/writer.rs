@@ -222,6 +222,14 @@ impl CoalescedFileWriter {
         .map_err(io::Error::other)?
     }
 
+    /// Sync flushed data to disk (called on pause/exit so power loss cannot leave zeroed holes).
+    pub async fn sync_data(&self) -> io::Result<()> {
+        let file = Arc::clone(&self.file);
+        tokio::task::spawn_blocking(move || file.sync_data())
+            .await
+            .map_err(io::Error::other)?
+    }
+
     /// Flush, sync, close, and rename `.part` to final destination.
     pub async fn finalize(self, final_path: impl AsRef<Path>) -> io::Result<()> {
         self.flush().await?;
@@ -240,6 +248,7 @@ impl CoalescedFileWriter {
             }
             // Atomic replacement via `rename` (uses MoveFileExW + MOVEFILE_REPLACE_EXISTING on Windows)
             std::fs::rename(&part_path, &final_path)?;
+            write_mark_of_the_web(&final_path);
             prune_empty_temp_dir(&part_path);
             Ok(())
         })
@@ -247,6 +256,18 @@ impl CoalescedFileWriter {
         .map_err(io::Error::other)?
     }
 }
+
+/// Write Windows Mark-of-the-Web (`Zone.Identifier` ADS) so downloaded executables/documents
+/// trigger SmartScreen / Protected View. Silently ignored on non-NTFS filesystems.
+#[cfg(windows)]
+fn write_mark_of_the_web(path: &Path) {
+    let mut ads = path.as_os_str().to_os_string();
+    ads.push(":Zone.Identifier");
+    let _ = std::fs::write(ads, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+#[cfg(not(windows))]
+fn write_mark_of_the_web(_path: &Path) {}
 
 /// Insert and coalesce half-open interval `[start, end)` into a sorted, non-overlapping slice.
 fn merge_interval(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {

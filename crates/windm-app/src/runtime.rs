@@ -268,13 +268,14 @@ impl EngineRuntime {
     fn build_proxy_config(settings: &AppSettings) -> ProxyConfig {
         match settings.proxy_mode {
             windm_core::ProxyMode::System => {
-                if let Some((host, port)) = resolve_system_proxy() {
+                if let Some(sys) = resolve_system_proxy() {
                     ProxyConfig {
                         mode: windm_core::ProxyMode::Http,
-                        host,
-                        port,
+                        host: sys.host,
+                        port: sys.port,
                         user: String::new(),
                         pass: String::new(),
+                        bypass: sys.bypass,
                     }
                 } else {
                     ProxyConfig::from_settings(windm_core::ProxyMode::None, "", "", "", "")
@@ -307,17 +308,32 @@ impl EngineRuntime {
         if self.db_read_only {
             return;
         }
-        if tasks.iter().any(|t| !t.auth_pass.is_empty()) {
+        let needs_transform = tasks
+            .iter()
+            .any(|t| !t.auth_pass.is_empty() || url_has_userinfo(&t.url));
+        if needs_transform {
             let persisted: Vec<Task> = tasks
                 .iter()
                 .map(|t| {
-                    if t.auth_pass.is_empty() {
-                        t.clone()
-                    } else {
-                        let mut c = t.clone();
-                        c.auth_pass = protect_secret(&c.auth_pass);
-                        c
+                    let has_userinfo = url_has_userinfo(&t.url);
+                    if t.auth_pass.is_empty() && !has_userinfo {
+                        return t.clone();
                     }
+                    let mut c = t.clone();
+                    if has_userinfo && let Ok(mut parsed) = url::Url::parse(&c.url) {
+                        if !c.use_auth && !parsed.username().is_empty() {
+                            c.use_auth = true;
+                            c.auth_user = parsed.username().to_string();
+                            c.auth_pass = parsed.password().unwrap_or("").to_string();
+                        }
+                        let _ = parsed.set_username("");
+                        let _ = parsed.set_password(None);
+                        c.url = parsed.into();
+                    }
+                    if !c.auth_pass.is_empty() {
+                        c.auth_pass = protect_secret(&c.auth_pass);
+                    }
+                    c
                 })
                 .collect();
             let _ = self.db.save_tasks_snapshot(&persisted);
@@ -1641,4 +1657,13 @@ pub(crate) fn resolve_task_file_conflict(task: &mut Task, existing_tasks: &[Task
             true
         }
     }
+}
+
+fn url_has_userinfo(raw: &str) -> bool {
+    if !raw.contains('@') {
+        return false;
+    }
+    url::Url::parse(raw)
+        .map(|u| !u.username().is_empty() || u.password().is_some())
+        .unwrap_or(false)
 }

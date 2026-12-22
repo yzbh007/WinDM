@@ -81,6 +81,40 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
 
                                     ui.add_space(px(10.0));
 
+                                    // UI & text scale selector (Follow System or manual 90%~200%)
+                                    ui.label(
+                                        RichText::new(t!("settings_ui_scale").as_ref())
+                                            .size(font_size::small())
+                                            .color(p.text_muted),
+                                    );
+                                    let sys_pct = (crate::theme::system_ui_scale() * 100.0).round() as u16;
+                                    let scale_label = |pct: u16| -> String {
+                                        if pct == 0 {
+                                            format!("{} ({sys_pct}%)", t!("settings_ui_scale_auto"))
+                                        } else {
+                                            format!("{pct}%")
+                                        }
+                                    };
+                                    let mut chosen_scale = app.settings.ui_scale_percent;
+                                    ComboBox::from_id_salt("settings_ui_scale_combo")
+                                        .selected_text(scale_label(chosen_scale))
+                                        .width(px(240.0))
+                                        .show_ui(ui, |ui| {
+                                            for preset in AppSettings::UI_SCALE_PRESETS {
+                                                ui.selectable_value(&mut chosen_scale, preset, scale_label(preset));
+                                            }
+                                        });
+                                    if chosen_scale != app.settings.ui_scale_percent {
+                                        app.request_ui_scale_percent(ctx, chosen_scale);
+                                    }
+                                    ui.label(
+                                        RichText::new(t!("settings_ui_scale_desc").as_ref())
+                                            .size(font_size::badge())
+                                            .color(p.text_muted),
+                                    );
+
+                                    ui.add_space(px(10.0));
+
                                     // Default download directory
                                     ui.label(
                                         RichText::new(t!("settings_download_dir").as_ref())

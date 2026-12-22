@@ -32,12 +32,12 @@ pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
 
 /// Floating overlay drawer for narrow windows (<1024px): covers the right content area
 /// with a semi-transparent backdrop without changing the content area's layout width.
-pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
+pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect, topbar_bottom: f32) {
     let p = app.palette();
     let pad_x = px_i8(10);
     let pad_y = px_i8(12);
     let content_rect = egui::Rect::from_min_max(
-        pos2(screen.left(), screen.top() + layout::topbar_height()),
+        pos2(screen.left(), topbar_bottom.max(screen.top() + layout::topbar_height())),
         pos2(screen.right(), screen.bottom()),
     );
 

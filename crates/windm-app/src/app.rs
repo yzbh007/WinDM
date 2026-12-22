@@ -236,6 +236,7 @@ pub struct WinDmApp {
     pub global_up_history: Vec<f64>,
 
     pending_theme_toggle: bool,
+    pending_ui_scale_percent: Option<u16>,
     last_db_checkpoint: Instant,
     last_speed_sample: Instant,
     palette: Palette,
@@ -253,6 +254,8 @@ impl WinDmApp {
             toasts.push(warn);
         }
 
+        crate::theme::set_ui_scale_percent(settings.ui_scale_percent);
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         apply_language_and_fonts(&cc.egui_ctx, settings.language);
         let palette = apply_theme(&cc.egui_ctx, settings.theme);
         cc.egui_ctx
@@ -301,6 +304,7 @@ impl WinDmApp {
             global_down_history: vec![0.0; 120],
             global_up_history: vec![0.0; 120],
             pending_theme_toggle: false,
+            pending_ui_scale_percent: None,
             last_db_checkpoint: Instant::now(),
             last_speed_sample: Instant::now(),
             palette,
@@ -359,6 +363,71 @@ impl WinDmApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
             self.save_settings();
             ctx.request_repaint();
+        }
+    }
+
+    /// Defer UI scale switch to the start of the next frame's `logic()` + immediate repaint
+    /// so every panel, font size, and layout dimension updates atomically with zero mid-frame jitter.
+    pub fn request_ui_scale_percent(&mut self, ctx: &egui::Context, percent: u16) {
+        self.pending_ui_scale_percent = Some(percent);
+        ctx.request_repaint();
+    }
+
+    fn apply_pending_ui_scale(&mut self, ctx: &egui::Context) {
+        if let Some(percent) = self.pending_ui_scale_percent.take() {
+            self.settings.ui_scale_percent = percent;
+            crate::theme::set_ui_scale_percent(percent);
+            self.palette = apply_theme(ctx, self.settings.theme);
+            self.save_settings();
+            ctx.request_repaint();
+        }
+    }
+
+    fn handle_ui_scale_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (zoom_in, zoom_out, zoom_reset) = ctx.input(|i| {
+            if !i.modifiers.command || i.modifiers.alt {
+                return (false, false, false);
+            }
+            let z_in = i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals);
+            let z_out = i.key_pressed(egui::Key::Minus);
+            let z_reset = i.key_pressed(egui::Key::Num0);
+            (z_in, z_out, z_reset)
+        });
+        if !zoom_in && !zoom_out && !zoom_reset {
+            return;
+        }
+
+        const MANUAL_STEPS: [u16; 8] = [90, 100, 110, 125, 140, 150, 175, 200];
+        let current_pct = (crate::theme::ui_scale() * 100.0).round() as u16;
+        let next_percent = if zoom_reset {
+            0
+        } else if zoom_in {
+            MANUAL_STEPS
+                .iter()
+                .copied()
+                .find(|&p| p > current_pct)
+                .unwrap_or(*MANUAL_STEPS.last().unwrap())
+        } else {
+            MANUAL_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < current_pct)
+                .unwrap_or(MANUAL_STEPS[0])
+        };
+
+        if next_percent != self.settings.ui_scale_percent {
+            self.request_ui_scale_percent(ctx, next_percent);
+            let label = if next_percent == 0 {
+                let sys_pct = (crate::theme::system_ui_scale() * 100.0).round() as u16;
+                format!("{} ({sys_pct}%)", t!("settings_ui_scale_auto"))
+            } else {
+                format!("{next_percent}%")
+            };
+            self.toasts.push(format!("{}: {label}", t!("toast_ui_scale_changed")));
         }
     }
 
@@ -599,6 +668,8 @@ impl eframe::App for WinDmApp {
         self.save_tasks();
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.handle_ui_scale_shortcuts(ctx);
+        self.apply_pending_ui_scale(ctx);
         self.apply_pending_theme_toggle(ctx);
         if self.applied_titlebar_dark != Some(self.palette.is_dark) {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -621,13 +692,13 @@ impl eframe::App for WinDmApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
-        let is_narrow = screen.width() < 1024.0;
+        let is_narrow = screen.width() < crate::theme::layout::sidebar_breakpoint();
         if !is_narrow {
             self.mobile_sidebar_open = false;
         }
 
-        // 1. Top Native Toolbar (48px)
-        ui::topbar::show(self, ui, is_narrow);
+        // 1. Top Native Toolbar (48px, wraps search to 2nd row when narrow / high scale)
+        let topbar_bottom = ui::topbar::show(self, ui, is_narrow);
 
         // 2. Docked Left Sidebar (>= 1024px)
         if !is_narrow {
@@ -644,9 +715,9 @@ impl eframe::App for WinDmApp {
                 }
             });
 
-        // 5. Floating Overlay Sidebar (< 1024px)
+        // 5. Floating Overlay Sidebar (< breakpoint)
         if is_narrow && self.mobile_sidebar_open {
-            ui::sidebar::show_overlay(self, &ctx, screen);
+            ui::sidebar::show_overlay(self, &ctx, screen, topbar_bottom);
         }
 
         // 6. Modals
@@ -706,7 +777,7 @@ impl eframe::App for WinDmApp {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         t!("modal_torrent_drop_overlay").as_ref(),
-                        egui::FontId::proportional(20.0),
+                        egui::FontId::proportional(crate::theme::font_size::heading()),
                         egui::Color32::WHITE,
                     );
                 });

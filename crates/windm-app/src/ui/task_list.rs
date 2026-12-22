@@ -39,25 +39,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
         .fill(sub_bg)
         .inner_margin(Margin::symmetric(px_i8(16), px_i8(8)))
         .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), px(28.0)),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if app.current_view == NavView::Downloading {
-                        render_downloading_header(app, ui);
-                    } else {
-                        render_completed_header(app, ui);
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.current_view == NavView::Downloading {
-                            render_downloading_batch_buttons(app, ui);
-                        } else {
-                            render_completed_batch_buttons(app, ui);
-                        }
-                    });
-                },
-            );
+            render_adaptive_subheader(app, ui);
         });
     let sr = sub_resp.response.rect;
     crate::theme::paint_h_divider(ui.painter(), sr.left(), sr.right(), sr.bottom() - 1.0, p.border);
@@ -90,16 +72,204 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
     }
 }
 
-fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
+#[derive(Debug, Clone, Copy)]
+enum SubheaderLayout {
+    SingleRowFull,
+    SingleRowIcons,
+    TwoRows { icons_only: bool },
+}
+
+fn measure_title_width(ui: &Ui, title: &str) -> f32 {
+    let font = egui::FontId::proportional(font_size::subheading());
+    ui.painter()
+        .layout_no_wrap(title.to_string(), font, Color32::WHITE)
+        .size()
+        .x
+        + px(4.0)
+}
+
+fn measure_filter_pill_width(ui: &Ui, label: &str, count: usize) -> f32 {
+    let font = egui::FontId::proportional(font_size::small());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{label}  "),
+        0.0,
+        egui::TextFormat::simple(font.clone(), Color32::WHITE),
+    );
+    job.append(&count.to_string(), 0.0, egui::TextFormat::simple(font, Color32::WHITE));
+    ui.painter().layout_job(job).size().x + px(18.0)
+}
+
+fn measure_icon_text_btn_width(ui: &Ui, label: &str) -> f32 {
+    let font = egui::FontId::proportional(font_size::small());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    px(13.0) + px(6.0) + galley.size().x + px(16.0)
+}
+
+#[inline]
+fn icon_only_btn_width() -> f32 {
+    px(28.0)
+}
+
+fn sum_row_widths(widths: &[f32], spacing: f32) -> f32 {
+    if widths.is_empty() {
+        return 0.0;
+    }
+    widths.iter().sum::<f32>() + spacing * (widths.len().saturating_sub(1) as f32)
+}
+
+fn compute_subheader_layout(app: &WinDmApp, ui: &Ui) -> SubheaderLayout {
+    let avail_w = ui.available_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let min_gap = px(12.0);
+
+    let (title_w, pills_w, right_full_w, right_icon_w) = if app.current_view == NavView::Downloading {
+        let all = app.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
+        let active = app.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
+        let queued = app.tasks.iter().filter(|t| t.status == TaskStatus::Queued).count();
+        let paused = app.tasks.iter().filter(|t| t.status == TaskStatus::Paused).count();
+        let failed = app.tasks.iter().filter(|t| t.status == TaskStatus::Failed).count();
+
+        let title_w = measure_title_width(ui, t!("sidebar_downloading").as_ref());
+        let pill_ws = [
+            measure_filter_pill_width(ui, t!("filter_all").as_ref(), all),
+            measure_filter_pill_width(ui, t!("filter_active").as_ref(), active),
+            measure_filter_pill_width(ui, t!("filter_queued").as_ref(), queued),
+            measure_filter_pill_width(ui, t!("filter_paused").as_ref(), paused),
+            measure_filter_pill_width(ui, t!("filter_failed").as_ref(), failed),
+        ];
+        let btn_ws = [
+            measure_icon_text_btn_width(ui, t!("action_clear_downloading").as_ref()),
+            measure_icon_text_btn_width(ui, t!("action_retry_all").as_ref()),
+            measure_icon_text_btn_width(ui, t!("action_resume_all").as_ref()),
+            measure_icon_text_btn_width(ui, t!("action_pause_all").as_ref()),
+        ];
+        let icon_ws = [icon_only_btn_width(); 4];
+        (
+            title_w,
+            sum_row_widths(&pill_ws, spacing),
+            sum_row_widths(&btn_ws, spacing),
+            sum_row_widths(&icon_ws, spacing),
+        )
+    } else {
+        let done: Vec<&Task> = app.tasks.iter().filter(|t| t.status == TaskStatus::Completed).collect();
+        let all = done.len();
+        let http = done.iter().filter(|t| t.proto == Protocol::Http).count();
+        let ftp = done.iter().filter(|t| t.proto == Protocol::Ftp).count();
+        let bt = done.iter().filter(|t| t.proto == Protocol::Bt).count();
+        let magnet = done.iter().filter(|t| t.proto == Protocol::Magnet).count();
+
+        let title_w = measure_title_width(ui, t!("sidebar_completed").as_ref());
+        let pill_ws = [
+            measure_filter_pill_width(ui, t!("filter_all").as_ref(), all),
+            measure_filter_pill_width(ui, t!("proto_http").as_ref(), http),
+            measure_filter_pill_width(ui, t!("proto_ftp").as_ref(), ftp),
+            measure_filter_pill_width(ui, t!("proto_bt").as_ref(), bt),
+            measure_filter_pill_width(ui, t!("proto_magnet").as_ref(), magnet),
+        ];
+        let btn_ws = [
+            measure_icon_text_btn_width(ui, t!("action_clear_completed").as_ref()),
+            measure_icon_text_btn_width(ui, t!("action_refresh").as_ref()),
+        ];
+        let icon_ws = [icon_only_btn_width(); 2];
+        (
+            title_w,
+            sum_row_widths(&pill_ws, spacing),
+            sum_row_widths(&btn_ws, spacing),
+            sum_row_widths(&icon_ws, spacing),
+        )
+    };
+
+    // Title + add_space(6) + item_spacing + pills
+    let left_single_row_w = title_w + px(6.0) + spacing + pills_w;
+    if left_single_row_w + min_gap + right_full_w <= avail_w {
+        SubheaderLayout::SingleRowFull
+    } else if left_single_row_w + min_gap + right_icon_w <= avail_w {
+        SubheaderLayout::SingleRowIcons
+    } else {
+        SubheaderLayout::TwoRows {
+            icons_only: title_w + min_gap + right_full_w > avail_w,
+        }
+    }
+}
+
+fn render_adaptive_subheader(app: &mut WinDmApp, ui: &mut Ui) {
+    let mode = compute_subheader_layout(app, ui);
+    let avail_w = ui.available_width();
+
+    match mode {
+        SubheaderLayout::SingleRowFull | SubheaderLayout::SingleRowIcons => {
+            let icon_only = matches!(mode, SubheaderLayout::SingleRowIcons);
+            ui.allocate_ui_with_layout(
+                vec2(avail_w, px(28.0)),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    render_subheader_title(app, ui);
+                    ui.add_space(px(6.0));
+                    if app.current_view == NavView::Downloading {
+                        render_downloading_pills(app, ui);
+                    } else {
+                        render_completed_pills(app, ui);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if app.current_view == NavView::Downloading {
+                            render_downloading_batch_buttons(app, ui, icon_only);
+                        } else {
+                            render_completed_batch_buttons(app, ui, icon_only);
+                        }
+                    });
+                },
+            );
+        }
+        SubheaderLayout::TwoRows { icons_only } => {
+            ui.vertical(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(avail_w, px(28.0)),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        render_subheader_title(app, ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if app.current_view == NavView::Downloading {
+                                render_downloading_batch_buttons(app, ui, icons_only);
+                            } else {
+                                render_completed_batch_buttons(app, ui, icons_only);
+                            }
+                        });
+                    },
+                );
+                ui.add_space(px(6.0));
+                ui.horizontal_wrapped(|ui| {
+                    if app.current_view == NavView::Downloading {
+                        render_downloading_pills(app, ui);
+                    } else {
+                        render_completed_pills(app, ui);
+                    }
+                });
+            });
+        }
+    }
+}
+
+fn render_subheader_title(app: &WinDmApp, ui: &mut Ui) {
     let p = app.palette();
+    let title = if app.current_view == NavView::Downloading {
+        t!("sidebar_downloading")
+    } else {
+        t!("sidebar_completed")
+    };
     ui.label(
-        RichText::new(t!("sidebar_downloading").as_ref())
+        RichText::new(title.as_ref())
             .strong()
             .size(font_size::subheading())
             .color(p.text_primary),
     );
-    ui.add_space(px(6.0));
+}
 
+fn render_downloading_pills(app: &mut WinDmApp, ui: &mut Ui) {
+    let p = app.palette();
     let all = app.tasks.iter().filter(|t| t.status.is_downloading_view()).count();
     let active = app.tasks.iter().filter(|t| t.status == TaskStatus::Active).count();
     let queued = app.tasks.iter().filter(|t| t.status == TaskStatus::Queued).count();
@@ -138,16 +308,7 @@ fn render_downloading_header(app: &mut WinDmApp, ui: &mut Ui) {
     }
 }
 
-fn render_completed_header(app: &mut WinDmApp, ui: &mut Ui) {
-    let p = app.palette();
-    ui.label(
-        RichText::new(t!("sidebar_completed").as_ref())
-            .strong()
-            .size(font_size::subheading())
-            .color(p.text_primary),
-    );
-    ui.add_space(px(6.0));
-
+fn render_completed_pills(app: &mut WinDmApp, ui: &mut Ui) {
     let done: Vec<&Task> = app.tasks.iter().filter(|t| t.status == TaskStatus::Completed).collect();
     let all = done.len();
     let http = done.iter().filter(|t| t.proto == Protocol::Http).count();
@@ -225,7 +386,7 @@ fn filter_pill(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
+fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui, icon_only: bool) {
     let p = app.palette();
 
     if icon_text_btn(
@@ -235,6 +396,7 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.rose,
         Color32::TRANSPARENT,
         p.alpha(p.rose, 28),
+        icon_only,
     ) {
         let filter = app.sub_status_filter;
         let count = app.tasks.iter().filter(|t| filter.matches(t.status)).count();
@@ -252,6 +414,7 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.text_secondary,
         Color32::TRANSPARENT,
         p.bg_elevated,
+        icon_only,
     ) {
         let mut n = 0usize;
         for task in &mut app.tasks {
@@ -277,6 +440,7 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.text_secondary,
         Color32::TRANSPARENT,
         p.bg_elevated,
+        icon_only,
     ) {
         let mut n = 0usize;
         for task in &mut app.tasks {
@@ -301,6 +465,7 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.text_secondary,
         Color32::TRANSPARENT,
         p.bg_elevated,
+        icon_only,
     ) {
         let mut n = 0usize;
         let mut to_pause = Vec::new();
@@ -327,7 +492,7 @@ fn render_downloading_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
     }
 }
 
-fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
+fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui, icon_only: bool) {
     let p = app.palette();
 
     if icon_text_btn(
@@ -337,6 +502,7 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.rose,
         Color32::TRANSPARENT,
         p.alpha(p.rose, 32),
+        icon_only,
     ) {
         let filter = app.completed_proto_filter;
         let count = app
@@ -362,13 +528,39 @@ fn render_completed_batch_buttons(app: &mut WinDmApp, ui: &mut Ui) {
         p.text_secondary,
         Color32::TRANSPARENT,
         p.bg_elevated,
+        icon_only,
     ) {
         let missing = app.refresh_completed_files();
         app.toasts.push(format!("{} ({missing})", t!("toast_refreshed_files")));
     }
 }
 
-fn icon_text_btn(ui: &mut Ui, icon: Icon, label: &str, fg: Color32, bg_normal: Color32, bg_hover: Color32) -> bool {
+fn icon_text_btn(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    fg: Color32,
+    bg_normal: Color32,
+    bg_hover: Color32,
+    icon_only: bool,
+) -> bool {
+    if icon_only {
+        let desired = vec2(icon_only_btn_width(), px(26.0));
+        let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if resp.hovered() { bg_hover } else { bg_normal };
+            if fill != Color32::TRANSPARENT {
+                ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+            }
+            let icon_rect = egui::Rect::from_center_size(rect.center(), vec2(px(14.0), px(14.0)));
+            paint_icon(ui.painter(), icon_rect, icon, fg);
+        }
+        return resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label)
+            .clicked();
+    }
+
     let font = egui::FontId::proportional(font_size::small());
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
     let desired = vec2(px(13.0) + px(6.0) + galley.size().x + px(16.0), px(26.0));

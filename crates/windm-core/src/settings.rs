@@ -103,6 +103,9 @@ pub enum PreallocMode {
 pub struct AppSettings {
     pub language: Language,
     pub theme: ThemeMode,
+    /// UI / text scale percentage (`0` = follow system `TextScaleFactor`, `80..=200` = manual %).
+    #[serde(default)]
+    pub ui_scale_percent: u16,
     pub download_dir: String,
     pub max_down_tasks: usize,
     pub max_up_tasks: usize,
@@ -159,11 +162,13 @@ pub fn default_clipboard_excluded_sites() -> String {
 impl AppSettings {
     pub const THREAD_OPTIONS: [u8; 7] = [1, 2, 4, 8, 16, 24, 32];
     pub const WRITE_CACHE_OPTIONS: [u32; 3] = [16, 64, 128];
+    pub const UI_SCALE_PRESETS: [u16; 9] = [0, 90, 100, 110, 125, 140, 150, 175, 200];
 
     pub fn with_defaults(download_dir: String, language: Language) -> Self {
         Self {
             language,
             theme: ThemeMode::Dark,
+            ui_scale_percent: 0,
             download_dir,
             max_down_tasks: 3,
             max_up_tasks: 3,

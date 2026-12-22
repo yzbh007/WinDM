@@ -1,15 +1,38 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, Visuals};
 use windm_core::{Protocol, ThemeMode};
 
-static UI_SCALE: OnceLock<f32> = OnceLock::new();
+static SYSTEM_UI_SCALE: OnceLock<f32> = OnceLock::new();
+static ACTIVE_UI_SCALE_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// System text scale factor (from Windows Accessibility `TextScaleFactor`, e.g. 1.4 for 140%).
+pub fn system_ui_scale() -> f32 {
+    *SYSTEM_UI_SCALE.get_or_init(windm_platform::system_text_scale_factor)
+}
+
+/// Active UI scale factor (either user override or Windows Accessibility `TextScaleFactor`).
 /// Applied directly to integer pixel font sizes & layout dimensions while keeping `zoom_factor = 1.0`
 /// so egui rasterizes crisp pixel-aligned glyphs without blurry fractional canvas scaling.
 pub fn ui_scale() -> f32 {
-    *UI_SCALE.get_or_init(windm_platform::system_text_scale_factor)
+    let bits = ACTIVE_UI_SCALE_BITS.load(Ordering::Relaxed);
+    if bits == 0 {
+        system_ui_scale()
+    } else {
+        f32::from_bits(bits)
+    }
+}
+
+/// Apply user-selected UI scale percentage (`0` = follow system, `80..=200` = manual %).
+pub fn set_ui_scale_percent(percent: u16) -> f32 {
+    let effective = if percent == 0 {
+        system_ui_scale()
+    } else {
+        (percent as f32 / 100.0).clamp(0.8, 2.0)
+    };
+    ACTIVE_UI_SCALE_BITS.store(effective.to_bits(), Ordering::Relaxed);
+    effective
 }
 
 #[inline]
@@ -93,6 +116,10 @@ pub mod layout {
     #[inline]
     pub fn inspector_height() -> f32 {
         px(244.0)
+    }
+    #[inline]
+    pub fn sidebar_breakpoint() -> f32 {
+        (1024.0 * super::ui_scale()).clamp(960.0, 1440.0)
     }
 }
 

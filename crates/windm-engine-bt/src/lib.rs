@@ -367,11 +367,13 @@ impl BtManager {
         };
 
         let probe_resp = tokio::time::timeout(
-            std::time::Duration::from_secs(180),
+            std::time::Duration::from_secs(60),
             self.session.add_torrent(probe_add, Some(probe_opts)),
         )
         .await
-        .map_err(|_| BtEngineError::AddTorrent("Timed out resolving torrent/magnet metadata (180s); you can retry".to_string()))?
+        .map_err(|_| {
+            BtEngineError::AddTorrent("Timed out resolving torrent/magnet metadata (60s); you can retry".to_string())
+        })?
         .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
 
         let (resolved_dir, handle, cached_bytes) = match probe_resp {

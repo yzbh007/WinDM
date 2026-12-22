@@ -1441,7 +1441,16 @@ fn render_probe_info_card(
                     UrlProbeState::Probing | UrlProbeState::Idle => {
                         Some((t!("modal_magnet_fetching_meta").into_owned(), p.sky))
                     }
-                    UrlProbeState::Failed(_) => Some((t!("modal_magnet_meta_later").into_owned(), p.text_muted)),
+                    UrlProbeState::Failed(err) => {
+                        let lower = err.to_ascii_lowercase();
+                        if lower.contains("duplicate torrent") {
+                            Some((t!("err_duplicate_bt_task").into_owned(), p.rose))
+                        } else if lower.contains("timed out") || lower.contains("timeout") {
+                            Some((t!("modal_magnet_meta_timeout").into_owned(), p.amber))
+                        } else {
+                            Some((t!("modal_magnet_meta_later").into_owned(), p.text_muted))
+                        }
+                    }
                     _ => None,
                 };
 

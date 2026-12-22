@@ -910,8 +910,8 @@ impl EngineRuntime {
 
     fn spawn_bt_worker(&mut self, task: &Task, settings: &AppSettings) {
         let run_id = self.alloc_run_id();
-        let (pause_tx, _pause_rx) = watch::channel(false);
-        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let (pause_tx, mut pause_rx) = watch::channel(false);
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
         self.running.insert(
             task.id.clone(),
             RunningTaskControl {
@@ -986,12 +986,50 @@ impl EngineRuntime {
                 });
             }
 
-            if let Err(e) = bt.start_or_resume(&task_id, &source, staging_dir, only_files).await {
-                let _ = tx.send(RuntimeEvent::Failed {
-                    task_id,
-                    run_id,
-                    error: e.to_string(),
-                });
+            if *cancel_rx.borrow() {
+                return;
+            }
+            if *pause_rx.borrow() {
+                let _ = tx.send(RuntimeEvent::Paused { task_id, run_id });
+                return;
+            }
+
+            let wait_cancel = async {
+                while !*cancel_rx.borrow() {
+                    if cancel_rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            };
+            let wait_pause = async {
+                while !*pause_rx.borrow() {
+                    if pause_rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            };
+
+            tokio::select! {
+                _ = wait_cancel => {
+                    if bt.has_task(&task_id) {
+                        let _ = bt.remove(&task_id, true).await;
+                    }
+                }
+                _ = wait_pause => {
+                    if bt.has_task(&task_id) {
+                        let _ = bt.pause(&task_id).await;
+                    }
+                    let _ = tx.send(RuntimeEvent::Paused { task_id, run_id });
+                }
+                res = bt.start_or_resume(&task_id, &source, staging_dir, only_files) => {
+                    if let Err(e) = res {
+                        let _ = tx.send(RuntimeEvent::Failed {
+                            task_id,
+                            run_id,
+                            error: e.to_string(),
+                        });
+                    }
+                }
             }
         });
     }

@@ -417,6 +417,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 
+    let effective_selected_id = app.selected_task().map(|t| t.id.clone());
     let mut pending_action: Option<RowAction> = None;
     let mut drop_target: Option<(String, bool)> = None;
     let mut dragged_label: Option<String> = None;
@@ -426,7 +427,7 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
     for idx in indices {
         let task = &app.tasks[idx];
         let task_id = task.id.clone();
-        let selected = app.selected_task_id.as_deref() == Some(task_id.as_str());
+        let selected = effective_selected_id.as_deref() == Some(task_id.as_str());
         let is_dragged = app.dragging_task_id.as_deref() == Some(task_id.as_str());
         if is_dragged {
             dragged_label = Some(task.name.clone());

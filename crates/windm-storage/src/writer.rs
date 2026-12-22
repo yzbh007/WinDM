@@ -515,6 +515,8 @@ pub struct BtMoveOutcome {
     pub can_remount: bool,
     /// True when `FileConflictPolicy::Skip` left one or more pre-existing user files/dirs untouched.
     pub skipped_conflict: bool,
+    /// `(old_rel_path, new_rel_path)` pairs for files renamed by `FileConflictPolicy::AutoRename`.
+    pub renamed_files: Vec<(String, String)>,
 }
 
 /// Move completed BT/Magnet files from `staging_root` (`<download_dir>/.windm_tmp/<task_id>`)
@@ -544,6 +546,7 @@ pub fn move_bt_staging_to_final(
     if let Some(selected) = selected_rel_files {
         let mut first_moved: Option<PathBuf> = None;
         let mut skipped_conflict = false;
+        let mut renamed_files = Vec::new();
         let dst_base = match &wrapper_rel {
             Some(w) => final_base_dir.join(w),
             None => final_base_dir.to_path_buf(),
@@ -561,10 +564,15 @@ pub fn move_bt_staging_to_final(
             if policy == FileConflictPolicy::Skip && dst.exists() {
                 skipped_conflict = true;
             }
-            if let Some(moved) = move_single_file_with_policy(&src, &dst, policy)?
-                && first_moved.is_none()
-            {
-                first_moved = Some(moved);
+            if let Some(moved) = move_single_file_with_policy(&src, &dst, policy)? {
+                if moved != dst
+                    && let Ok(new_rel) = moved.strip_prefix(&dst_base)
+                {
+                    renamed_files.push((rel.clone(), new_rel.to_string_lossy().into_owned()));
+                }
+                if first_moved.is_none() {
+                    first_moved = Some(moved);
+                }
             }
         }
 
@@ -582,6 +590,7 @@ pub fn move_bt_staging_to_final(
             remount_dir: final_base_dir.to_path_buf(),
             can_remount: false,
             skipped_conflict,
+            renamed_files,
         });
     }
 
@@ -722,6 +731,7 @@ pub fn move_bt_staging_to_final(
         remount_dir,
         can_remount,
         skipped_conflict,
+        renamed_files: Vec::new(),
     })
 }
 

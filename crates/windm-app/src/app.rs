@@ -68,7 +68,7 @@ pub struct NewTaskModalState {
     pub torrent_file_size: u64,
     pub torrent_preview: Option<TorrentPreview>,
     pub torrent_error: Option<String>,
-    pub submit_error: Option<String>,
+    pub submit_errors: [Option<String>; 3],
     pub batch: BatchSpec,
     pub num_from_text: String,
     pub num_to_text: String,
@@ -94,7 +94,7 @@ impl NewTaskModalState {
             torrent_file_size: 0,
             torrent_preview: None,
             torrent_error: None,
-            submit_error: None,
+            submit_errors: [None, None, None],
             num_from_text: batch.num_from.to_string(),
             num_to_text: batch.num_to.to_string(),
             num_width_text: batch.num_width.to_string(),
@@ -110,6 +110,26 @@ impl NewTaskModalState {
         }
     }
 
+    fn tab_index(tab: NewTaskModalTab) -> usize {
+        match tab {
+            NewTaskModalTab::Single => 0,
+            NewTaskModalTab::Torrent => 1,
+            NewTaskModalTab::Batch => 2,
+        }
+    }
+
+    pub fn active_submit_error(&self) -> Option<&str> {
+        self.submit_errors[Self::tab_index(self.tab)].as_deref()
+    }
+
+    pub fn set_submit_error(&mut self, tab: NewTaskModalTab, msg: String) {
+        self.submit_errors[Self::tab_index(tab)] = Some(msg);
+    }
+
+    pub fn clear_submit_error(&mut self, tab: NewTaskModalTab) {
+        self.submit_errors[Self::tab_index(tab)] = None;
+    }
+
     pub fn load_local_torrent_file(&mut self, path: String) {
         const MAX_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
         self.tab = NewTaskModalTab::Torrent;
@@ -117,7 +137,7 @@ impl NewTaskModalState {
         self.torrent_file_size = 0;
         self.torrent_preview = None;
         self.torrent_error = None;
-        self.submit_error = None;
+        self.clear_submit_error(NewTaskModalTab::Torrent);
 
         match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > MAX_TORRENT_BYTES => {
@@ -154,7 +174,7 @@ impl NewTaskModalState {
         self.torrent_file_size = 0;
         self.torrent_preview = None;
         self.torrent_error = None;
-        self.submit_error = None;
+        self.clear_submit_error(NewTaskModalTab::Torrent);
     }
 
     pub fn refresh_disk_info(&mut self) {
@@ -163,7 +183,7 @@ impl NewTaskModalState {
 
     pub fn reset_single_probe(&mut self) {
         self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
-        self.submit_error = None;
+        self.clear_submit_error(NewTaskModalTab::Single);
         self.single_probe = ProbeSlot {
             seq: self.next_probe_seq,
             ..ProbeSlot::default()
@@ -172,7 +192,7 @@ impl NewTaskModalState {
 
     pub fn reset_batch_probe(&mut self) {
         self.next_probe_seq = self.next_probe_seq.wrapping_add(1);
-        self.submit_error = None;
+        self.clear_submit_error(NewTaskModalTab::Batch);
         self.batch_probe = ProbeSlot {
             seq: self.next_probe_seq,
             ..ProbeSlot::default()

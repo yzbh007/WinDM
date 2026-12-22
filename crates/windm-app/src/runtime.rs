@@ -59,6 +59,7 @@ enum RuntimeEvent {
         final_path: Option<String>,
         seeding: bool,
         skipped_conflict: bool,
+        renamed_files: Vec<(String, String)>,
         error: Option<String>,
     },
     DhtNodes(u32),
@@ -1294,6 +1295,7 @@ impl EngineRuntime {
                                             final_path: outcome.final_path.map(|p| p.to_string_lossy().into_owned()),
                                             seeding,
                                             skipped_conflict: outcome.skipped_conflict,
+                                            renamed_files: outcome.renamed_files,
                                             error: None,
                                         });
                                     }
@@ -1303,6 +1305,7 @@ impl EngineRuntime {
                                             final_path: None,
                                             seeding: false,
                                             skipped_conflict: false,
+                                            renamed_files: Vec::new(),
                                             error: Some(e.to_string()),
                                         });
                                     }
@@ -1316,6 +1319,7 @@ impl EngineRuntime {
                     final_path,
                     seeding,
                     skipped_conflict,
+                    renamed_files,
                     error,
                 } => {
                     self.bt_finalizing.remove(&task_id);
@@ -1342,6 +1346,11 @@ impl EngineRuntime {
                         } else {
                             if let Some(fp) = final_path {
                                 t.path = fp;
+                            }
+                            for (old_rel, new_rel) in renamed_files {
+                                if let Some(file) = t.files.iter_mut().find(|f| f.name == old_rel) {
+                                    file.name = new_rel;
+                                }
                             }
                             t.skip_delete_local = skipped_conflict;
                             t.status = TaskStatus::Completed;

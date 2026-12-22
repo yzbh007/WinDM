@@ -115,25 +115,32 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                     vec2(ui.available_width(), px(20.0)),
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
+                                                        let display_progress = if file.checked { file.progress } else { 0.0 };
                                                         ui.label(
-                                                            RichText::new(format!("{:.1}%", file.progress))
+                                                            RichText::new(format!("{:.1}%", display_progress))
                                                                 .monospace()
                                                                 .strong()
                                                                 .size(font_size::small())
-                                                                .color(p.text_primary),
+                                                                .color(if file.checked {
+                                                                    p.text_primary
+                                                                } else {
+                                                                    p.text_muted
+                                                                }),
                                                         );
                                                         let (bar_r, _) = ui.allocate_exact_size(
                                                             vec2(px(80.0), px(6.0)),
                                                             Sense::hover(),
                                                         );
                                                         ui.painter().rect_filled(bar_r, px(3.0), p.bg_elevated);
-                                                        let fw = bar_r.width() * (file.progress as f32 / 100.0);
-                                                        if fw > 0.0 {
-                                                            ui.painter().rect_filled(
-                                                                Rect::from_min_size(bar_r.min, vec2(fw, px(6.0))),
-                                                                px(3.0),
-                                                                p.sky_btn_hover,
-                                                            );
+                                                        if file.checked {
+                                                            let fw = bar_r.width() * (display_progress as f32 / 100.0);
+                                                            if fw > 0.0 {
+                                                                ui.painter().rect_filled(
+                                                                    Rect::from_min_size(bar_r.min, vec2(fw, px(6.0))),
+                                                                    px(3.0),
+                                                                    p.sky_btn_hover,
+                                                                );
+                                                            }
                                                         }
                                                         ui.label(
                                                             RichText::new(format_size_mb(file.size_mb))

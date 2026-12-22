@@ -1,2 +1,6 @@
 [advisories]
-ignore = []
+ignore = [
+    # librqbit-utp 0.7.0 (latest) uses SharedRb<Heap<u8>>; u8 has no Drop and cannot panic on drop.
+    # Remove once librqbit-utp upgrades to ringbuf >= 0.5.2.
+    "RUSTSEC-2026-0293",
+]

@@ -54,3 +54,36 @@ jobs:
 
       - name: Run cargo audit
         run: cargo audit
+
+      - name: Check if ignored advisories are stale
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          audit_toml = pathlib.Path(".cargo/audit.toml").read_text(encoding="utf-8")
+          if "RUSTSEC-2026-0293" not in audit_toml:
+              sys.exit(0)
+
+          lock_text = pathlib.Path("Cargo.lock").read_text(encoding="utf-8")
+          versions = re.findall(
+              r'\[\[package\]\]\s+name = "ringbuf"\s+version = "([^"]+)"',
+              lock_text,
+          )
+
+          def parse_ver(v: str) -> tuple[int, int, int]:
+              nums = [int(x) for x in re.split(r"[.+-]", v)[:3] if x.isdigit()]
+              while len(nums) < 3:
+                  nums.append(0)
+              return tuple(nums[:3])
+
+          vulnerable = [v for v in versions if parse_ver(v) < (0, 5, 2)]
+          if not vulnerable:
+              found = ", ".join(versions) if versions else "removed"
+              print(
+                  f"::error file=.cargo/audit.toml::ringbuf is now {found} "
+                  "(>= 0.5.2 or removed). Please remove RUSTSEC-2026-0293 from .cargo/audit.toml."
+              )
+              sys.exit(1)
+
+          print(f"RUSTSEC-2026-0293 ignore still needed (ringbuf: {', '.join(vulnerable)})")
+          PY

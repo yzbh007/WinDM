@@ -378,10 +378,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(
-                                                    RichText::new(format!("{} KB/s", app.settings.down_limit_kb))
-                                                        .monospace()
-                                                        .size(font_size::monospace())
-                                                        .color(p.sky),
+                                                    RichText::new(crate::ui::sidebar::format_limit_kb(
+                                                        app.settings.down_limit_kb,
+                                                    ))
+                                                    .monospace()
+                                                    .size(font_size::monospace())
+                                                    .color(p.sky),
                                                 );
                                             });
                                         });
@@ -420,10 +422,12 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                             }
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(
-                                                    RichText::new(format!("{} KB/s", app.settings.up_limit_kb))
-                                                        .monospace()
-                                                        .size(font_size::monospace())
-                                                        .color(p.violet),
+                                                    RichText::new(crate::ui::sidebar::format_limit_kb(
+                                                        app.settings.up_limit_kb,
+                                                    ))
+                                                    .monospace()
+                                                    .size(font_size::monospace())
+                                                    .color(p.violet),
                                                 );
                                             });
                                         });

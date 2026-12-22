@@ -3,7 +3,7 @@ use std::time::Instant;
 use egui::{Align2, Area, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, vec2};
 
 use crate::app::WinDmApp;
-use crate::theme::{font_size, layout, px, px_i8};
+use crate::theme::{font_size, px, px_i8};
 
 pub fn show(app: &WinDmApp, ctx: &egui::Context) {
     if app.toasts.is_empty() {
@@ -15,10 +15,7 @@ pub fn show(app: &WinDmApp, ctx: &egui::Context) {
 
     Area::new(Id::unique("toast_overlay"))
         .order(Order::Tooltip)
-        .anchor(
-            Align2::RIGHT_BOTTOM,
-            vec2(-px(16.0), -(layout::statusbar_height() + px(10.0))),
-        )
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-px(16.0), -px(16.0)))
         .interactable(false)
         .show(ctx, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {

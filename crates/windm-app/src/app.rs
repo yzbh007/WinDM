@@ -20,7 +20,6 @@ use crate::ui;
 #[derive(Debug, Clone)]
 pub struct RenderBackendInfo {
     pub is_gpu: bool,
-    pub short_label: String,
     pub detail_label: String,
 }
 
@@ -616,15 +615,12 @@ impl eframe::App for WinDmApp {
         // 1. Top Native Toolbar (48px)
         ui::topbar::show(self, ui, is_narrow);
 
-        // 2. Bottom Native Status Bar (28px)
-        ui::statusbar::show(self, ui);
-
-        // 3. Docked Left Sidebar (>= 1024px)
+        // 2. Docked Left Sidebar (>= 1024px)
         if !is_narrow {
             ui::sidebar::show_docked(self, ui);
         }
 
-        // 4. Main Center Content Area
+        // 3. Main Center Content Area
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.palette.bg_canvas))
             .show(ui, |ui| match self.current_view {

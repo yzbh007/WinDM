@@ -3,6 +3,12 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/windm.ico");
+    println!("cargo:rerun-if-changed=../../locales");
+    if let Ok(entries) = std::fs::read_dir("../../locales") {
+        for entry in entries.flatten() {
+            println!("cargo:rerun-if-changed={}", entry.path().display());
+        }
+    }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

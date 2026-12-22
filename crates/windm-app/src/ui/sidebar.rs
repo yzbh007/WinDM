@@ -19,7 +19,12 @@ pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
         .frame(
             Frame::NONE
                 .fill(p.bg_panel)
-                .inner_margin(Margin::symmetric(pad_x, pad_y)),
+                .inner_margin(Margin {
+                    left: pad_x,
+                    right: pad_x,
+                    top: pad_y,
+                    bottom: px_i8(8),
+                }),
         )
         .show(ui, |ui| {
             render_sidebar_contents(app, ui, false, pad_x as f32);
@@ -37,7 +42,7 @@ pub fn show_overlay(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect)
     let pad_y = px_i8(12);
     let content_rect = egui::Rect::from_min_max(
         pos2(screen.left(), screen.top() + layout::topbar_height()),
-        pos2(screen.right(), screen.bottom() - layout::statusbar_height()),
+        pos2(screen.right(), screen.bottom()),
     );
 
     // Semi-transparent backdrop
@@ -130,64 +135,91 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
             }
         }
 
-        // Push bottom section ("全局设置" + Network Sparkline + Disk Free Space) to bottom
-        let remain = (ui.available_height() - px(164.0)).max(8.0);
+        // Push bottom section down using its exact measured height (never clips or overlaps)
+        let bottom_h_id = Id::unique("sidebar_bottom_section_h");
+        let default_bottom_h = if app.settings.down_limit_on || app.settings.up_limit_on {
+            px(210.0)
+        } else {
+            px(184.0)
+        };
+        let last_bottom_h = ui
+            .ctx()
+            .memory(|m| m.data.get_temp::<f32>(bottom_h_id))
+            .unwrap_or(default_bottom_h);
+        let remain = (ui.available_height() - last_bottom_h).max(px(8.0));
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(remain);
 
-        // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
-        let (sep_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        crate::theme::paint_h_divider(
-            ui.painter(),
-            sep_r.left() - pad_x,
-            sep_r.right() + pad_x,
-            sep_r.top(),
-            p.border,
-        );
-        ui.add_space(px(6.0));
+        let bottom_resp = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
 
-        if nav_item(
-            ui,
-            app,
-            Icon::Settings,
-            &t!("sidebar_settings"),
-            None,
-            app.current_view == NavView::Settings,
-        ) {
-            if app.current_view != NavView::Settings {
-                app.previous_list_view = app.current_view;
-            }
-            app.current_view = NavView::Settings;
-            if close_on_pick {
-                app.mobile_sidebar_open = false;
-            }
-        }
-
-        ui.add_space(px(6.0));
-        render_global_throughput_card(app, ui);
-
-        ui.add_space(px(6.0));
-        ui.horizontal(|ui| {
-            ui.add_space(px(6.0));
-            ui.label(
-                RichText::new(format!(
-                    "{}:\\ {}",
-                    app.default_dir_disk.drive_label,
-                    t!("sidebar_free_space")
-                ))
-                .monospace()
-                .size(font_size::badge())
-                .color(p.text_muted),
+            // Full-width closed divider line above 全局设置 (spans full sidebar width edge-to-edge)
+            let (sep_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            crate::theme::paint_h_divider(
+                ui.painter(),
+                sep_r.left() - pad_x,
+                sep_r.right() + pad_x,
+                sep_r.top(),
+                p.border,
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(px(4.0));
+            ui.add_space(px(6.0));
+
+            if nav_item(
+                ui,
+                app,
+                Icon::Settings,
+                &t!("sidebar_settings"),
+                None,
+                app.current_view == NavView::Settings,
+            ) {
+                if app.current_view != NavView::Settings {
+                    app.previous_list_view = app.current_view;
+                }
+                app.current_view = NavView::Settings;
+                if close_on_pick {
+                    app.mobile_sidebar_open = false;
+                }
+            }
+
+            ui.add_space(px(6.0));
+            render_global_throughput_card(app, ui);
+
+            if app.settings.down_limit_on || app.settings.up_limit_on {
+                ui.add_space(px(6.0));
+                render_rate_limit_tag(app, ui);
+            }
+
+            ui.add_space(px(6.0));
+            ui.horizontal(|ui| {
+                ui.add_space(px(6.0));
                 ui.label(
-                    RichText::new(&app.default_dir_disk.formatted_free)
-                        .monospace()
-                        .size(font_size::badge())
-                        .color(p.text_secondary),
+                    RichText::new(format!(
+                        "{}:\\ {}",
+                        app.default_dir_disk.drive_label,
+                        t!("sidebar_free_space")
+                    ))
+                    .monospace()
+                    .size(font_size::badge())
+                    .color(p.text_muted),
                 );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(px(4.0));
+                    ui.label(
+                        RichText::new(&app.default_dir_disk.formatted_free)
+                            .monospace()
+                            .size(font_size::badge())
+                            .color(p.text_secondary),
+                    );
+                });
             });
         });
+
+        let measured_h = bottom_resp.response.rect.height();
+        if measured_h > 10.0 && (measured_h - last_bottom_h).abs() > 0.5 {
+            ui.ctx()
+                .memory_mut(|m| m.data.insert_temp(bottom_h_id, measured_h));
+            ui.ctx().request_repaint();
+        }
     });
 }
 
@@ -242,6 +274,73 @@ fn render_global_throughput_card(app: &WinDmApp, ui: &mut Ui) {
                 );
             });
         });
+}
+
+fn render_rate_limit_tag(app: &WinDmApp, ui: &mut Ui) {
+    let p = app.palette();
+    let down_on = app.settings.down_limit_on;
+    let up_on = app.settings.up_limit_on;
+
+    let (label, color) = match (down_on, up_on) {
+        (true, true) => (t!("sidebar_limit_both"), p.amber),
+        (true, false) => (t!("sidebar_limit_down"), p.amber),
+        (false, true) => (t!("sidebar_limit_up"), p.violet),
+        (false, false) => return,
+    };
+
+    let mut tip_lines = Vec::new();
+    if down_on {
+        tip_lines.push(format!(
+            "{} ↓ {}",
+            t!("status_limit_prefix"),
+            format_limit_kb(app.settings.down_limit_kb)
+        ));
+    }
+    if up_on {
+        tip_lines.push(format!(
+            "{} ↑ {}",
+            t!("status_limit_prefix"),
+            format_limit_kb(app.settings.up_limit_kb)
+        ));
+    }
+    let tooltip = tip_lines.join("\n");
+
+    let font = egui::FontId::proportional(font_size::badge());
+    let galley = ui.painter().layout_no_wrap(label.into_owned(), font, color);
+    let desired = vec2(px(18.0) + galley.size().x + px(9.0), px(22.0));
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let fill = if resp.hovered() {
+            p.alpha(color, 44)
+        } else {
+            p.alpha(color, 24)
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            fill,
+            Stroke::new(1.0, p.alpha(color, 80)),
+            egui::StrokeKind::Inside,
+        );
+        let dot_center = pos2(rect.left() + px(9.0), rect.center().y);
+        ui.painter().circle_filled(dot_center, px(2.8), color);
+        ui.painter().galley(
+            pos2(rect.left() + px(17.0), rect.center().y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+    }
+    resp.on_hover_text(tooltip);
+}
+
+pub(crate) fn format_limit_kb(kb: u32) -> String {
+    if kb < 1024 {
+        format!("{kb} KB/s")
+    } else if kb.is_multiple_of(1024) {
+        format!("{} MB/s", kb / 1024)
+    } else {
+        format!("{:.1} MB/s", f64::from(kb) / 1024.0)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

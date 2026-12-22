@@ -87,10 +87,6 @@ pub mod layout {
         px(48.0)
     }
     #[inline]
-    pub fn statusbar_height() -> f32 {
-        px(28.0)
-    }
-    #[inline]
     pub fn sidebar_width() -> f32 {
         px(196.0)
     }

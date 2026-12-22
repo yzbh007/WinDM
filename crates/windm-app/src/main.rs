@@ -38,7 +38,6 @@ fn detect_render_backend(cc: &eframe::CreationContext<'_>) -> RenderBackendInfo 
         if is_software_adapter(&info) {
             return RenderBackendInfo {
                 is_gpu: false,
-                short_label: "CPU (Software)".to_string(),
                 detail_label: format!("CPU 软件光栅化 · {} ({})", backend_name, info.name),
             };
         }
@@ -51,14 +50,12 @@ fn detect_render_backend(cc: &eframe::CreationContext<'_>) -> RenderBackendInfo 
         };
         return RenderBackendInfo {
             is_gpu: true,
-            short_label: format!("GPU ({short_api})"),
             detail_label: format!("GPU 硬件加速 · {short_api}"),
         };
     }
 
     RenderBackendInfo {
         is_gpu: false,
-        short_label: "CPU (Software)".to_string(),
         detail_label: "CPU 软件光栅化 (自动降级)".to_string(),
     }
 }

@@ -679,6 +679,184 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                         }
                                     });
                                 });
+
+                                ui.add_space(px(14.0));
+
+                                // Group 5: About & Updates
+                                settings_card(ui, &p, Icon::Refresh, &t!("update_card_title"), p.sky, |ui| {
+                                    let mode_label = match app.updater.install_mode {
+                                        crate::updater::InstallMode::Installer => t!("update_mode_installer"),
+                                        crate::updater::InstallMode::Portable => t!("update_mode_portable"),
+                                    };
+                                    let header_resp = ui.horizontal(|ui| {
+                                        let (logo_rect, _) =
+                                            ui.allocate_exact_size(vec2(px(28.0), px(28.0)), Sense::hover());
+                                        crate::icons::paint_brand_icon(ui, logo_rect);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = px(2.0);
+                                            ui.label(
+                                                RichText::new(t!("update_app_tagline").as_ref())
+                                                    .strong()
+                                                    .size(font_size::body())
+                                                    .color(p.text_primary),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} v{} ({})",
+                                                    t!("update_current_version"),
+                                                    crate::updater::CURRENT_VERSION,
+                                                    mode_label
+                                                ))
+                                                .monospace()
+                                                .size(font_size::small())
+                                                .color(p.text_muted),
+                                            );
+                                        });
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.button(t!("update_open_releases").as_ref()).clicked() {
+                                                crate::updater::open_releases_page();
+                                            }
+                                            let check_btn = ui.add_enabled(
+                                                !app.updater.is_busy(),
+                                                egui::Button::new(t!("update_check_btn").as_ref()),
+                                            );
+                                            if check_btn.clicked() {
+                                                app.updater.check_for_updates(&app.settings, ctx.clone());
+                                            }
+                                        });
+                                    });
+                                    if app.pending_scroll_to_updates {
+                                        app.pending_scroll_to_updates = false;
+                                        ui.scroll_to_rect(header_resp.response.rect, Some(egui::Align::Center));
+                                    }
+
+                                    ui.add_space(px(8.0));
+                                    if checkbox_row(
+                                        ui,
+                                        &p,
+                                        &mut app.settings.auto_check_updates,
+                                        &t!("update_auto_check_title"),
+                                        &t!("update_auto_check_desc"),
+                                        |_| {},
+                                    ) {
+                                        app.save_settings();
+                                    }
+
+                                    ui.add_space(px(8.0));
+                                    let state = app.updater.state.clone();
+                                    match state {
+                                        crate::updater::UpdateState::Idle => {}
+                                        crate::updater::UpdateState::Checking => {
+                                            ui.label(
+                                                RichText::new(t!("update_status_checking").as_ref())
+                                                    .size(font_size::small())
+                                                    .color(p.text_muted),
+                                            );
+                                        }
+                                        crate::updater::UpdateState::UpToDate => {
+                                            ui.label(
+                                                RichText::new(t!("update_status_up_to_date").as_ref())
+                                                    .size(font_size::small())
+                                                    .color(p.emerald),
+                                            );
+                                        }
+                                        crate::updater::UpdateState::Available(info) => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} v{}",
+                                                        t!("update_status_available"),
+                                                        info.version
+                                                    ))
+                                                    .strong()
+                                                    .size(font_size::body())
+                                                    .color(p.sky),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui.button(t!("update_download_btn").as_ref()).clicked() {
+                                                            app.updater.start_download(
+                                                                info,
+                                                                &app.settings,
+                                                                ctx.clone(),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                        crate::updater::UpdateState::Downloading { received, total } => {
+                                            let frac = total
+                                                .filter(|t| *t > 0)
+                                                .map(|t| (received as f32 / t as f32).clamp(0.0, 1.0))
+                                                .unwrap_or(0.0);
+                                            let label = match total {
+                                                Some(t) if t > 0 => format!(
+                                                    "{} {:.1} / {:.1} MB",
+                                                    t!("update_status_downloading"),
+                                                    received as f64 / (1024.0 * 1024.0),
+                                                    t as f64 / (1024.0 * 1024.0)
+                                                ),
+                                                _ => format!(
+                                                    "{} {:.1} MB",
+                                                    t!("update_status_downloading"),
+                                                    received as f64 / (1024.0 * 1024.0)
+                                                ),
+                                            };
+                                            ui.add(egui::ProgressBar::new(frac).text(label));
+                                        }
+                                        crate::updater::UpdateState::Verifying => {
+                                            ui.label(
+                                                RichText::new(t!("update_status_verifying").as_ref())
+                                                    .size(font_size::small())
+                                                    .color(p.sky),
+                                            );
+                                        }
+                                        crate::updater::UpdateState::ReadyToApply { info, artifact_path } => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} v{}",
+                                                        t!("update_status_ready"),
+                                                        info.version
+                                                    ))
+                                                    .strong()
+                                                    .size(font_size::body())
+                                                    .color(p.emerald),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui.button(t!("update_restart_btn").as_ref()).clicked() {
+                                                            app.runtime.pause_all_and_wait(
+                                                                &mut app.tasks,
+                                                                std::time::Duration::from_secs(3),
+                                                            );
+                                                            app.save_settings();
+                                                            app.save_tasks();
+                                                            match crate::updater::apply_update_and_spawn(
+                                                                &info,
+                                                                &artifact_path,
+                                                            ) {
+                                                                Ok(()) => {
+                                                                    std::process::exit(0);
+                                                                }
+                                                                Err(err) => {
+                                                                    app.updater.state =
+                                                                        crate::updater::UpdateState::Error(err);
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                        crate::updater::UpdateState::Error(err) => {
+                                            ui.label(RichText::new(err).size(font_size::small()).color(p.rose));
+                                        }
+                                    }
+                                });
                             });
                         });
                     });

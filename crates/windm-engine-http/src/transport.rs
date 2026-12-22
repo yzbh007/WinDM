@@ -651,7 +651,9 @@ async fn get_or_connect_h3(url_str: &str, slot: usize) -> Result<CachedH3, Strin
         // Keep `endpoint` alive until the driver closes
         drop(endpoint);
         if let Ok(mut map) = h3_pool().lock()
-            && map.get(&cleanup_key).is_some_and(|c| !c.alive.load(std::sync::atomic::Ordering::Acquire))
+            && map
+                .get(&cleanup_key)
+                .is_some_and(|c| !c.alive.load(std::sync::atomic::Ordering::Acquire))
         {
             map.remove(&cleanup_key);
         }
@@ -969,6 +971,110 @@ pub async fn fetch_http_bytes(
         Ok(Err(e)) => Err(e),
         Err(_) => Err("Torrent download timed out".to_string()),
     }
+}
+
+/// Fetch raw bytes over HTTP/HTTPS with caller-provided headers (reuses TLS, redirects, and proxy config).
+pub async fn fetch_http_bytes_with_headers(
+    url: &str,
+    headers: &HeaderMap,
+    proxy: &ProxyConfig,
+    max_bytes: usize,
+    timeout_secs: u64,
+) -> Result<(u16, Vec<u8>), String> {
+    use http_body_util::BodyExt;
+
+    let opened = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        send_hyper_request(url, Method::GET, headers, proxy),
+    )
+    .await
+    .map_err(|_| "HTTP request timed out".to_string())??;
+
+    let status = opened.response.status().as_u16();
+    let mut body = opened.response.into_body();
+    let mut out = Vec::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.map_err(|e| format!("Body read error: {e}"))?;
+            if let Some(chunk) = frame.data_ref() {
+                if out.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(format!("Response exceeds {} bytes limit", max_bytes));
+                }
+                out.extend_from_slice(chunk);
+            }
+        }
+        Ok::<(), String>(())
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok(())) => Ok((status, out)),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("HTTP body read timed out".to_string()),
+    }
+}
+
+/// Stream an HTTP/HTTPS GET response directly to `dest_path`, invoking `on_progress(received, total)`.
+pub async fn download_http_to_file_with_progress(
+    url: &str,
+    headers: &HeaderMap,
+    proxy: &ProxyConfig,
+    dest_path: &std::path::Path,
+    mut on_progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<u64, String> {
+    use http_body_util::BodyExt;
+    use tokio::io::AsyncWriteExt;
+
+    let opened = tokio::time::timeout(
+        Duration::from_secs(30),
+        send_hyper_request(url, Method::GET, headers, proxy),
+    )
+    .await
+    .map_err(|_| "Download connection timed out".to_string())??;
+
+    let status = opened.response.status();
+    if !status.is_success() {
+        let reason = status.canonical_reason().unwrap_or("");
+        return Err(format!("HTTP {} {reason}", status.as_u16()).trim().to_string());
+    }
+
+    let total = opened
+        .response
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
+    if let Some(parent) = dest_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+
+    let mut file = tokio::fs::File::create(dest_path)
+        .await
+        .map_err(|e| format!("Failed to create file {}: {e}", dest_path.display()))?;
+
+    let mut body = opened.response.into_body();
+    let mut received = 0u64;
+    on_progress(0, total);
+
+    while let Some(frame_res) = tokio::time::timeout(Duration::from_secs(60), body.frame())
+        .await
+        .map_err(|_| "Download stalled (timed out)".to_string())?
+    {
+        let frame = frame_res.map_err(|e| format!("Download read error: {e}"))?;
+        if let Some(chunk) = frame.data_ref() {
+            file.write_all(chunk)
+                .await
+                .map_err(|e| format!("Failed to write file: {e}"))?;
+            received = received.saturating_add(chunk.len() as u64);
+            on_progress(received, total);
+        }
+    }
+
+    file.flush().await.map_err(|e| format!("Failed to flush file: {e}"))?;
+    Ok(received)
 }
 
 #[cfg(test)]

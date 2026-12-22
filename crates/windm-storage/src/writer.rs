@@ -256,11 +256,7 @@ impl CoalescedFileWriter {
         if !self.dirty_since_sync.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let stale = self
-            .last_sync
-            .lock()
-            .map(|t| t.elapsed() >= max_age)
-            .unwrap_or(false);
+        let stale = self.last_sync.lock().map(|t| t.elapsed() >= max_age).unwrap_or(false);
         if !stale {
             return Ok(false);
         }

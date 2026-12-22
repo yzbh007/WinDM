@@ -109,6 +109,10 @@ pub struct EngineRuntime {
 }
 
 impl EngineRuntime {
+    pub fn tokio_handle(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
+    }
+
     pub fn new() -> Self {
         let io_threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(4, 16))

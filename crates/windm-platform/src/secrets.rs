@@ -20,17 +20,7 @@ mod imp {
             pbData: bytes.as_ptr() as *mut u8,
         };
         let mut output = CRYPT_INTEGER_BLOB::default();
-        let ok = unsafe {
-            CryptProtectData(
-                &input,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
+        let ok = unsafe { CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
         if ok.is_err() || output.pbData.is_null() {
             return plaintext.to_string();
         }
@@ -56,17 +46,7 @@ mod imp {
             pbData: raw.as_ptr() as *mut u8,
         };
         let mut output = CRYPT_INTEGER_BLOB::default();
-        let ok = unsafe {
-            CryptUnprotectData(
-                &input,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
+        let ok = unsafe { CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
         if ok.is_err() || output.pbData.is_null() {
             return String::new();
         }

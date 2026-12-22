@@ -27,7 +27,42 @@ fn main() {
 
     // Escape backslashes for Windows RC resource script syntax.
     let ico_escaped = ico_path.to_string_lossy().replace('\\', "\\\\");
-    let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let mut parts = pkg_version.split('.').map(|s| s.parse::<u16>().unwrap_or(0));
+    let v_major = parts.next().unwrap_or(0);
+    let v_minor = parts.next().unwrap_or(1);
+    let v_patch = parts.next().unwrap_or(0);
+    let rc_content = format!(
+        r#"1 ICON "{ico_escaped}"
+1 VERSIONINFO
+FILEVERSION {v_major},{v_minor},{v_patch},0
+PRODUCTVERSION {v_major},{v_minor},{v_patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "WinDM Contributors"
+            VALUE "FileDescription", "WinDM - High-performance Desktop Download Manager"
+            VALUE "FileVersion", "{pkg_version}"
+            VALUE "InternalName", "windm.exe"
+            VALUE "OriginalFilename", "windm.exe"
+            VALUE "ProductName", "WinDM"
+            VALUE "ProductVersion", "{pkg_version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+    );
     std::fs::write(&rc_path, rc_content).expect("failed to write windm.rc");
 
     let rc_exe = find_rc_exe();

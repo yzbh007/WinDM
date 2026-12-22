@@ -280,9 +280,7 @@ pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
                 .raw_arg(format!("/select,\"{normalized}\""))
                 .spawn();
         } else if Path::new(&parent_dir).exists() {
-            let _ = Command::new(&explorer_exe)
-                .raw_arg(format!("\"{parent_dir}\""))
-                .spawn();
+            let _ = Command::new(&explorer_exe).raw_arg(format!("\"{parent_dir}\"")).spawn();
         }
     }
 

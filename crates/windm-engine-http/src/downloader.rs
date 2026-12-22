@@ -741,30 +741,25 @@ where
                             }
                         }
                     } else {
-                        let opened = match send_hyper_request_with_slot(
-                            &final_url,
-                            Method::GET,
-                            &headers,
-                            &proxy,
-                            worker_idx,
-                        )
-                        .await
-                        {
-                            Ok(o) => o,
-                            Err(e) => {
-                                retries += 1;
-                                if retries >= 4 {
-                                    let mut guard = pool.lock().await;
-                                    guard.assigned[seg_idx] = None;
-                                    drop(guard);
-                                    *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
-                                    work_notify.notify_waiters();
-                                    break;
+                        let opened =
+                            match send_hyper_request_with_slot(&final_url, Method::GET, &headers, &proxy, worker_idx)
+                                .await
+                            {
+                                Ok(o) => o,
+                                Err(e) => {
+                                    retries += 1;
+                                    if retries >= 4 {
+                                        let mut guard = pool.lock().await;
+                                        guard.assigned[seg_idx] = None;
+                                        drop(guard);
+                                        *fatal_err.lock().await = Some(HttpEngineError::Transport(e));
+                                        work_notify.notify_waiters();
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
+                                    continue;
                                 }
-                                tokio::time::sleep(Duration::from_millis(400 * u64::from(retries))).await;
-                                continue;
-                            }
-                        };
+                            };
                         (
                             opened.response.status(),
                             opened.response.headers().clone(),

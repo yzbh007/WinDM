@@ -214,6 +214,7 @@ pub struct WinDmApp {
     pub telemetry: ProcessTelemetry,
     pub backend_info: RenderBackendInfo,
     pub default_dir_disk: DiskSpaceInfo,
+    pub updater: crate::updater::UpdaterHandle,
 
     pub current_view: NavView,
     pub previous_list_view: NavView,
@@ -225,6 +226,7 @@ pub struct WinDmApp {
     pub inspector_open: bool,
 
     pub mobile_sidebar_open: bool,
+    pub pending_scroll_to_updates: bool,
     pub dragging_task_id: Option<String>,
     pub new_task_modal: NewTaskModalState,
     pub delete_modal: DeleteConfirmState,
@@ -267,6 +269,10 @@ impl WinDmApp {
         let clipboard_watcher = ClipboardWatcher::new(settings.clipboard_monitor, move || {
             wake_ctx.request_repaint();
         });
+        let mut updater = crate::updater::UpdaterHandle::new(runtime.tokio_handle());
+        if settings.auto_check_updates {
+            updater.check_for_updates(&settings, cc.egui_ctx.clone());
+        }
 
         Self {
             settings,
@@ -276,6 +282,7 @@ impl WinDmApp {
             telemetry: ProcessTelemetry::new(),
             backend_info,
             default_dir_disk,
+            updater,
             current_view: NavView::Downloading,
             previous_list_view: NavView::Downloading,
             sub_status_filter: DownloadingStatusFilter::All,
@@ -285,6 +292,7 @@ impl WinDmApp {
             inspector_tab: InspectorTab::Overview,
             inspector_open: true,
             mobile_sidebar_open: false,
+            pending_scroll_to_updates: false,
             dragging_task_id: None,
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
@@ -545,6 +553,11 @@ impl WinDmApp {
             }
         }
 
+        if let Some(crate::updater::UpdateState::Available(info)) = self.updater.poll() {
+            self.toasts
+                .push(format!("{} v{}", t!("update_toast_available"), info.version));
+        }
+
         // Checkpoint active download segment bitmaps to SQLite WAL every 5s for crash-safe resume
         if self.runtime.active_count() > 0
             && now.saturating_duration_since(self.last_db_checkpoint) >= Duration::from_secs(5)
@@ -563,7 +576,8 @@ impl WinDmApp {
 
         let has_active_animation = self.tasks.iter().any(|t| t.status == TaskStatus::Active)
             || !self.toasts.is_empty()
-            || self.dragging_task_id.is_some();
+            || self.dragging_task_id.is_some()
+            || self.updater.is_busy();
 
         if has_active_animation {
             ctx.request_repaint_after(Duration::from_millis(66));

@@ -37,7 +37,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                     app.mobile_sidebar_open = !app.mobile_sidebar_open;
                 }
 
-                // Brand icon + WinDM + v0.1 badge
+                // Brand icon + WinDM + clickable dynamic version / update pill badge
                 let (logo_rect, _) = ui.allocate_exact_size(vec2(px(28.0), px(28.0)), Sense::hover());
                 paint_brand_icon(ui, logo_rect);
 
@@ -47,17 +47,26 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                         .size(font_size::subheading())
                         .color(p.text_primary),
                 );
-                // Crisp pill badge sized tightly around "v0.1" (never stretches to full topbar height)
+                let (badge_text, accent) = match &app.updater.state {
+                    crate::updater::UpdateState::Available(info) => (format!("↑ v{}", info.version), p.amber),
+                    crate::updater::UpdateState::ReadyToApply { info, .. } => (format!("↻ v{}", info.version), p.sky),
+                    _ => (format!("v{}", crate::updater::CURRENT_VERSION), p.emerald),
+                };
                 {
                     let ver_font = egui::FontId::monospace(font_size::badge());
-                    let ver_galley = ui
-                        .painter()
-                        .layout_no_wrap("v0.1".to_string(), ver_font, p.text_secondary);
+                    let ver_galley = ui.painter().layout_no_wrap(badge_text, ver_font, accent);
                     let badge_sz = vec2(ver_galley.size().x + px(12.0), ver_galley.size().y + px(4.0));
-                    let (badge_rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
+                    let (badge_rect, badge_resp) = ui.allocate_exact_size(badge_sz, Sense::click());
                     if ui.is_rect_visible(badge_rect) {
+                        let fill_alpha = if badge_resp.hovered() { 52 } else { 32 };
                         ui.painter()
-                            .rect_filled(badge_rect, CornerRadius::same(5), p.bg_elevated);
+                            .rect_filled(badge_rect, CornerRadius::same(5), p.alpha(accent, fill_alpha));
+                        ui.painter().rect_stroke(
+                            badge_rect,
+                            CornerRadius::same(5),
+                            Stroke::new(1.0, p.alpha(accent, 110)),
+                            egui::StrokeKind::Inside,
+                        );
                         let text_pos = if ver_galley.mesh_bounds.is_finite() {
                             badge_rect.center() - ver_galley.mesh_bounds.center().to_vec2()
                         } else {
@@ -66,7 +75,19 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) {
                                 badge_rect.center().y - ver_galley.size().y * 0.5,
                             )
                         };
-                        ui.painter().galley(text_pos, ver_galley, p.text_secondary);
+                        ui.painter().galley(text_pos, ver_galley, accent);
+                    }
+                    if badge_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(rust_i18n::t!("update_card_title").as_ref())
+                        .clicked()
+                    {
+                        if app.current_view != NavView::Settings {
+                            app.previous_list_view = app.current_view;
+                        }
+                        app.current_view = NavView::Settings;
+                        app.pending_scroll_to_updates = true;
+                        app.mobile_sidebar_open = false;
                     }
                 }
 

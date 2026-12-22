@@ -132,6 +132,8 @@ pub struct AppSettings {
     pub proxy_pass: String,
     pub write_cache_mb: u32,
     pub prealloc_mode: PreallocMode,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -184,6 +186,7 @@ impl AppSettings {
             proxy_pass: String::new(),
             write_cache_mb: 64,
             prealloc_mode: PreallocMode::Sparse,
+            auto_check_updates: true,
         }
     }
 }

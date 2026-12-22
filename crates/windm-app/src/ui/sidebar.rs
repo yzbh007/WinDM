@@ -16,16 +16,12 @@ pub fn show_docked(app: &mut WinDmApp, ui: &mut egui::Ui) {
         .exact_size(layout::sidebar_width())
         .resizable(false)
         .show_separator_line(false)
-        .frame(
-            Frame::NONE
-                .fill(p.bg_panel)
-                .inner_margin(Margin {
-                    left: pad_x,
-                    right: pad_x,
-                    top: pad_y,
-                    bottom: px_i8(8),
-                }),
-        )
+        .frame(Frame::NONE.fill(p.bg_panel).inner_margin(Margin {
+            left: pad_x,
+            right: pad_x,
+            top: pad_y,
+            bottom: px_i8(8),
+        }))
         .show(ui, |ui| {
             render_sidebar_contents(app, ui, false, pad_x as f32);
         });
@@ -216,8 +212,7 @@ fn render_sidebar_contents(app: &mut WinDmApp, ui: &mut Ui, close_on_pick: bool,
 
         let measured_h = bottom_resp.response.rect.height();
         if measured_h > 10.0 && (measured_h - last_bottom_h).abs() > 0.5 {
-            ui.ctx()
-                .memory_mut(|m| m.data.insert_temp(bottom_h_id, measured_h));
+            ui.ctx().memory_mut(|m| m.data.insert_temp(bottom_h_id, measured_h));
             ui.ctx().request_repaint();
         }
     });

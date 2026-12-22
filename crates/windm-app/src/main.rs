@@ -13,6 +13,7 @@ mod icons;
 mod runtime;
 mod theme;
 mod ui;
+mod updater;
 
 use app::{RenderBackendInfo, WinDmApp};
 
@@ -104,11 +105,71 @@ fn build_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     }
 }
 
+fn cleanup_old_binary_if_present() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = updater::old_exe_path(&exe);
+        if old.exists() {
+            let _ = std::fs::remove_file(&old);
+        }
+        let staged = updater::staged_exe_path(&exe);
+        if staged.exists() {
+            let _ = std::fs::remove_file(&staged);
+        }
+    }
+}
+
+fn parse_wait_pid(args: &[String]) -> Option<u32> {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--wait-pid"
+            && let Some(val) = iter.next()
+            && let Ok(pid) = val.parse::<u32>()
+        {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn first_url_arg(args: &[String]) -> Option<&str> {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--wait-pid" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg == "--cleanup-old" {
+            continue;
+        }
+        let trimmed = arg.trim();
+        if !trimmed.is_empty() && windm_core::detect_protocol(trimmed).is_some() {
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
 fn main() -> eframe::Result {
-    let Some(_instance_guard) = windm_platform::acquire_single_instance("Local\\WinDM_SingleInstance") else {
+    let args: Vec<String> = std::env::args().collect();
+    let wait_pid = parse_wait_pid(&args);
+    if let Some(pid) = wait_pid {
+        windm_platform::wait_for_process_exit(pid, 15_000);
+    }
+
+    let instance_guard = if wait_pid.is_some() {
+        windm_platform::acquire_single_instance_with_wait("Local\\WinDM_SingleInstance", 10_000)
+    } else {
+        windm_platform::acquire_single_instance("Local\\WinDM_SingleInstance")
+    };
+    let Some(_instance_guard) = instance_guard else {
+        let _ = windm_platform::activate_existing_window("WinDM — 高性能桌面下载器", "WinDM");
         eprintln!("[WinDM] Another instance is already running.");
         return Ok(());
     };
+
+    cleanup_old_binary_if_present();
+
+    let initial_url = first_url_arg(&args).map(str::to_string);
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -124,14 +185,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "WinDM",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let backend_info = detect_render_backend(cc);
             let mut app = WinDmApp::new(cc, backend_info);
-            if let Some(arg) = std::env::args().nth(1) {
-                let trimmed = arg.trim();
-                if !trimmed.is_empty() && windm_core::detect_protocol(trimmed).is_some() {
-                    app.open_new_task_modal_with_url(trimmed.to_string());
-                }
+            if let Some(url) = initial_url {
+                app.open_new_task_modal_with_url(url);
             }
             Ok(Box::new(app))
         }),

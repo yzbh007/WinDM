@@ -1,6 +1,6 @@
 use egui::{
-    Color32, ComboBox, CornerRadius, DragValue, Frame, Margin, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit,
-    Ui, vec2,
+    Align2, Area, Color32, ComboBox, CornerRadius, DragValue, Frame, Id, Margin, Order, RichText, ScrollArea, Sense,
+    Slider, Stroke, TextEdit, Ui, Window, vec2,
 };
 use rust_i18n::t;
 use windm_core::{
@@ -48,7 +48,38 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                     });
 
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.button(t!("settings_back").as_ref()).clicked() {
+                                        let reset_btn = egui::Button::new(
+                                            RichText::new(t!("settings_reset_all_btn").as_ref())
+                                                .size(font_size::button())
+                                                .strong()
+                                                .color(p.rose),
+                                        )
+                                        .fill(p.alpha(p.rose, 24))
+                                        .stroke(Stroke::new(1.0, p.alpha(p.rose, 140)))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(vec2(px(128.0), px(32.0)));
+                                        if ui
+                                            .add(reset_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            app.reset_settings_modal_open = true;
+                                        }
+
+                                        let back_btn = egui::Button::new(
+                                            RichText::new(t!("settings_back").as_ref())
+                                                .size(font_size::button())
+                                                .color(p.text_primary),
+                                        )
+                                        .fill(p.bg_card)
+                                        .stroke(Stroke::new(1.0, p.border))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(vec2(px(128.0), px(32.0)));
+                                        if ui
+                                            .add(back_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             app.current_view = app.previous_list_view;
                                         }
                                     });
@@ -896,6 +927,122 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                     });
                 });
         });
+}
+
+pub fn show_reset_confirm(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
+    let p = app.palette();
+
+    Area::new(Id::unique("reset_settings_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 125));
+            if resp.clicked() {
+                app.reset_settings_modal_open = false;
+            }
+        });
+
+    let mut cancel = false;
+    let mut confirm = false;
+    let modal_w = px(420.0).min((screen.width() - px(32.0)).max(280.0));
+
+    Window::new("reset_settings_confirm_modal_win")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .fixed_size(vec2(modal_w, 0.0))
+        .order(Order::Foreground)
+        .frame(
+            Frame::NONE
+                .fill(p.bg_panel)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(px_i8(18))),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                let (icon_box, _) = ui.allocate_exact_size(vec2(px(36.0), px(36.0)), Sense::hover());
+                ui.painter()
+                    .rect_filled(icon_box, CornerRadius::same(10), p.alpha(p.rose, 38));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(icon_box.center(), vec2(px(18.0), px(18.0))),
+                    Icon::AlertTriangle,
+                    p.rose,
+                );
+                ui.add_space(px(5.0));
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(t!("settings_reset_confirm_title").as_ref())
+                            .strong()
+                            .size(font_size::subheading())
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(px(3.0));
+                    ui.label(
+                        RichText::new(t!("settings_reset_confirm_subtitle").as_ref())
+                            .size(font_size::button())
+                            .color(p.text_secondary),
+                    );
+                });
+            });
+
+            ui.add_space(px(12.0));
+
+            Frame::NONE
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(px_i8(12)))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(t!("settings_reset_confirm_note").as_ref())
+                            .size(font_size::small())
+                            .color(p.text_secondary),
+                    );
+                });
+
+            ui.add_space(px(14.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let confirm_btn = egui::Button::new(
+                    RichText::new(t!("settings_reset_confirm_btn").as_ref())
+                        .size(font_size::button())
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(p.rose)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(px(96.0), px(30.0)));
+                if ui.add(confirm_btn).clicked() {
+                    confirm = true;
+                }
+
+                let cancel_btn = egui::Button::new(
+                    RichText::new(t!("modal_cancel").as_ref())
+                        .size(font_size::button())
+                        .color(p.text_primary),
+                )
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(px(70.0), px(30.0)));
+                if ui.add(cancel_btn).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+    if cancel {
+        app.reset_settings_modal_open = false;
+    } else if confirm {
+        app.reset_settings_modal_open = false;
+        app.reset_settings_to_defaults(ctx);
+    }
 }
 
 fn checkbox_row(

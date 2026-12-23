@@ -53,7 +53,7 @@ impl Language {
         } else if lower.starts_with("en") {
             Self::En
         } else {
-            Self::ZhCn
+            Self::En
         }
     }
 }
@@ -167,11 +167,11 @@ impl AppSettings {
     pub fn with_defaults(download_dir: String, language: Language) -> Self {
         Self {
             language,
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Light,
             ui_scale_percent: 0,
             download_dir,
-            max_down_tasks: 3,
-            max_up_tasks: 3,
+            max_down_tasks: 5,
+            max_up_tasks: 5,
             default_threads: 8,
             down_limit_on: false,
             down_limit_kb: default_down_limit_kb(),

@@ -8,7 +8,7 @@ pub const LUCIDE_FONT_FAMILY: &str = "lucide";
 pub fn detect_initial_language() -> Language {
     sys_locale::get_locale()
         .map(|loc| Language::from_system_locale(&loc))
-        .unwrap_or(Language::ZhCn)
+        .unwrap_or(Language::En)
 }
 
 /// Apply locale string to `rust-i18n` and configure `egui::Context` with the

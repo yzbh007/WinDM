@@ -223,15 +223,18 @@ async fn test_e2e_direct_download_and_real_seeding_upload_rate() {
     let mut observed_up_speed = 0.0f64;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(snap) = bt.snapshot_task("task-single") {
-            if snap.up_speed_mbps > observed_up_speed {
-                observed_up_speed = snap.up_speed_mbps;
-            }
+        if let Some(snap) = bt.snapshot_task("task-single")
+            && snap.up_speed_mbps > observed_up_speed
+        {
+            observed_up_speed = snap.up_speed_mbps;
         }
         if leecher_handle.stats().finished {
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for leecher to download from BtManager");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for leecher to download from BtManager"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

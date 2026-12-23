@@ -254,6 +254,7 @@ pub struct WinDmApp {
     pub dragging_task_id: Option<String>,
     pub new_task_modal: NewTaskModalState,
     pub delete_modal: DeleteConfirmState,
+    pub reset_settings_modal_open: bool,
     pub toasts: ToastQueue,
     pub clipboard_watcher: ClipboardWatcher,
     pub global_down_history: Vec<f64>,
@@ -324,6 +325,7 @@ impl WinDmApp {
             dragging_task_id: None,
             new_task_modal,
             delete_modal: DeleteConfirmState::Closed,
+            reset_settings_modal_open: false,
             toasts,
             clipboard_watcher,
             global_down_history: vec![0.0; 120],
@@ -360,6 +362,34 @@ impl WinDmApp {
     pub fn save_settings(&self) {
         self.runtime.sync_rate_limit(&self.settings);
         self.runtime.save_settings(&self.settings);
+    }
+
+    pub fn reset_settings_to_defaults(&mut self, ctx: &egui::Context) {
+        let defaults = AppSettings::with_defaults(default_download_dir(), detect_initial_language());
+        let lang_changed = self.settings.language != defaults.language;
+        let theme_changed = self.settings.theme != defaults.theme;
+        let scale_changed = self.settings.ui_scale_percent != defaults.ui_scale_percent;
+
+        self.settings = defaults;
+
+        if lang_changed {
+            apply_language_and_fonts(ctx, self.settings.language);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(t!("app_title").into_owned()));
+        }
+        if theme_changed {
+            self.palette = apply_theme(ctx, self.settings.theme);
+        }
+        if scale_changed {
+            self.request_ui_scale_percent(ctx, self.settings.ui_scale_percent);
+        }
+
+        self.clipboard_watcher.set_enabled(self.settings.clipboard_monitor);
+        self.refresh_default_dir_disk();
+        self.runtime.enforce_seeding_limit(&mut self.tasks, &self.settings);
+        self.reconcile_queue();
+        self.save_settings();
+        self.toasts.push(t!("toast_settings_reset").as_ref());
+        ctx.request_repaint();
     }
 
     pub fn save_tasks(&self) {
@@ -786,6 +816,9 @@ impl eframe::App for WinDmApp {
         }
         if !matches!(self.delete_modal, DeleteConfirmState::Closed) {
             ui::modal_delete::show(self, &ctx, screen);
+        }
+        if self.reset_settings_modal_open {
+            ui::settings_view::show_reset_confirm(self, &ctx, screen);
         }
 
         // 7. Global .torrent drag & drop handler + hover overlay

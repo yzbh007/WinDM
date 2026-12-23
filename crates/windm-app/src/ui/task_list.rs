@@ -102,9 +102,7 @@ fn measure_filter_pill_width(ui: &Ui, label: &str, count: usize) -> f32 {
 
 fn measure_icon_text_btn_width(ui: &Ui, label: &str) -> f32 {
     let font = egui::FontId::proportional(font_size::small());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
     px(13.0) + px(6.0) + galley.size().x + px(16.0)
 }
 
@@ -857,7 +855,10 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         pending_action = Some(RowAction::OpenFolder(task_id.clone()));
                                     }
                                     let is_partial_bt = task.files.iter().any(|f| !f.checked);
-                                    if task.proto.is_p2p() && !is_missing && task.missing_files.is_empty() && !is_partial_bt
+                                    if task.proto.is_p2p()
+                                        && !is_missing
+                                        && task.missing_files.is_empty()
+                                        && !is_partial_bt
                                     {
                                         let seed_tip = if task.seeding {
                                             t!("row_stop_seed")

@@ -86,13 +86,11 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
     let bt_decision = match active_bt_hash.as_deref() {
         Some(hash) => evaluate_bt_entrance(&app.tasks, &app.runtime, hash),
-        None => BtEntranceDecision::BranchBNew,
+        None => BtEntranceDecision::New,
     };
 
-    if let BtEntranceDecision::BranchAAppend {
-        info_hash,
-        total_files,
-        ..
+    if let BtEntranceDecision::ExistingAppend {
+        info_hash, total_files, ..
     } = &bt_decision
     {
         if app.new_task_modal.bt_append_hash != *info_hash
@@ -112,7 +110,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         app.new_task_modal.save_dir.trim().to_string()
     };
 
-    let bt_target_preview: Option<Result<ResolvedBtTarget, String>> = if matches!(bt_decision, BtEntranceDecision::BranchBNew) {
+    let bt_target_preview: Option<Result<ResolvedBtTarget, String>> = if matches!(bt_decision, BtEntranceDecision::New)
+    {
         let preview_opt: Option<&TorrentPreview> = match app.new_task_modal.tab {
             NewTaskModalTab::Torrent => app.new_task_modal.torrent_preview.as_ref(),
             NewTaskModalTab::Single => {
@@ -269,7 +268,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         None => None,
                     };
 
-                    let is_branch_a = !matches!(bt_decision, BtEntranceDecision::BranchBNew);
+                    let is_branch_a = !matches!(bt_decision, BtEntranceDecision::New);
                     let should_probe = !is_branch_a
                         && is_valid_download_url(&single_url)
                         && matches!(
@@ -488,7 +487,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                                         .wrap(),
                                     );
                                 });
-                        } else if !matches!(bt_decision, BtEntranceDecision::BranchBNew) {
+                        } else if !matches!(bt_decision, BtEntranceDecision::New) {
                             if let Some(tid) = render_branch_a_card(
                                 &bt_decision,
                                 &mut app.new_task_modal.bt_append_selected,
@@ -879,7 +878,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 });
             });
             let locked_append_dir = match &bt_decision {
-                BtEntranceDecision::BranchAAppend { locked_dir, .. } => Some(locked_dir.clone()),
+                BtEntranceDecision::ExistingAppend { locked_dir, .. } => Some(locked_dir.clone()),
                 _ => None,
             };
 
@@ -887,16 +886,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 let dir_w = (ui.available_width() - px(96.0)).max(px(220.0));
                 if let Some(mut locked) = locked_append_dir.clone() {
                     ui.add_enabled_ui(false, |ui| {
-                        centered_singleline_edit(
-                            ui,
-                            &p,
-                            &mut locked,
-                            dir_w,
-                            px(28.0),
-                            Align2::LEFT_CENTER,
-                            None,
-                            None,
-                        );
+                        centered_singleline_edit(ui, &p, &mut locked, dir_w, px(28.0), Align2::LEFT_CENTER, None, None);
                         ui.add_sized(
                             vec2(px(86.0), px(28.0)),
                             egui::Button::new(t!("modal_browse_dir").as_ref()),
@@ -990,16 +980,16 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
 
             // Footer buttons
             can_submit = match &bt_decision {
-                BtEntranceDecision::BranchAInitializing { .. }
-                | BtEntranceDecision::BranchAFailed { .. }
-                | BtEntranceDecision::BranchADuplicate { .. } => false,
-                BtEntranceDecision::BranchAAppend { already_selected, .. } => app
+                BtEntranceDecision::ExistingInitializing { .. }
+                | BtEntranceDecision::ExistingFailed { .. }
+                | BtEntranceDecision::ExistingDuplicate { .. } => false,
+                BtEntranceDecision::ExistingAppend { already_selected, .. } => app
                     .new_task_modal
                     .bt_append_selected
                     .iter()
                     .enumerate()
                     .any(|(i, &sel)| sel && !already_selected.contains(&i)),
-                BtEntranceDecision::BranchBNew => {
+                BtEntranceDecision::New => {
                     if matches!(bt_target_preview, Some(Err(_))) {
                         false
                     } else {
@@ -1128,7 +1118,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         let auth_pass = app.new_task_modal.auth_pass.clone();
 
         // Branch A: Incremental append to existing multi-file BT/Magnet task
-        if let BtEntranceDecision::BranchAAppend {
+        if let BtEntranceDecision::ExistingAppend {
             task_id,
             already_selected,
             ..
@@ -1231,22 +1221,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 }
                 if let Some(ref hash) = task.bt_info_hash {
                     match evaluate_bt_entrance(&app.tasks, &app.runtime, hash) {
-                        BtEntranceDecision::BranchAInitializing { .. } => {
+                        BtEntranceDecision::ExistingInitializing { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Single, t!("err_bt_initializing").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchAFailed { .. } => {
+                        BtEntranceDecision::ExistingFailed { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Single, t!("err_bt_failed_existing").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchADuplicate { .. } | BtEntranceDecision::BranchAAppend { .. } => {
+                        BtEntranceDecision::ExistingDuplicate { .. } | BtEntranceDecision::ExistingAppend { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Single, t!("err_bt_exists").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchBNew => {}
+                        BtEntranceDecision::New => {}
                     }
                 }
                 if let Some(tp) = &resolved_preview {
@@ -1261,10 +1251,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                             task.path = resolved.display_path.to_string_lossy().into_owned();
                         }
                         Err(BtEngineError::PathConflict(_)) => {
-                            app.new_task_modal.set_submit_error(
-                                NewTaskModalTab::Single,
-                                t!("err_bt_single_conflict").into_owned(),
-                            );
+                            app.new_task_modal
+                                .set_submit_error(NewTaskModalTab::Single, t!("err_bt_single_conflict").into_owned());
                             return;
                         }
                         Err(e) => {
@@ -1295,22 +1283,22 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 };
                 if let Some(hash) = normalize_info_hash(&tp.info_hash) {
                     match evaluate_bt_entrance(&app.tasks, &app.runtime, &hash) {
-                        BtEntranceDecision::BranchAInitializing { .. } => {
+                        BtEntranceDecision::ExistingInitializing { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Torrent, t!("err_bt_initializing").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchAFailed { .. } => {
+                        BtEntranceDecision::ExistingFailed { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Torrent, t!("err_bt_failed_existing").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchADuplicate { .. } | BtEntranceDecision::BranchAAppend { .. } => {
+                        BtEntranceDecision::ExistingDuplicate { .. } | BtEntranceDecision::ExistingAppend { .. } => {
                             app.new_task_modal
                                 .set_submit_error(NewTaskModalTab::Torrent, t!("err_bt_exists").into_owned());
                             return;
                         }
-                        BtEntranceDecision::BranchBNew => {}
+                        BtEntranceDecision::New => {}
                     }
                 }
                 let resolved = match app.runtime.resolve_bt_target_preview(
@@ -1322,10 +1310,8 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                 ) {
                     Ok(r) => r,
                     Err(BtEngineError::PathConflict(_)) => {
-                        app.new_task_modal.set_submit_error(
-                            NewTaskModalTab::Torrent,
-                            t!("err_bt_single_conflict").into_owned(),
-                        );
+                        app.new_task_modal
+                            .set_submit_error(NewTaskModalTab::Torrent, t!("err_bt_single_conflict").into_owned());
                         return;
                     }
                     Err(e) => {
@@ -1385,7 +1371,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
                         if let Some(ref hash) = task.bt_info_hash
                             && !matches!(
                                 evaluate_bt_entrance(&app.tasks, &app.runtime, hash),
-                                BtEntranceDecision::BranchBNew
+                                BtEntranceDecision::New
                             )
                         {
                             last_skip_err = Some(format!("{}: {}", t!("err_bt_exists"), task.name));
@@ -1621,13 +1607,9 @@ fn render_torrent_preview_card(tp: &mut TorrentPreview, ui: &mut egui::Ui, p: &c
                                         let resp = ui
                                             .add(
                                                 egui::Label::new(
-                                                    RichText::new(&file.path)
-                                                        .size(font_size::small())
-                                                        .color(if file.selected {
-                                                            p.text_primary
-                                                        } else {
-                                                            p.text_muted
-                                                        }),
+                                                    RichText::new(&file.path).size(font_size::small()).color(
+                                                        if file.selected { p.text_primary } else { p.text_muted },
+                                                    ),
                                                 )
                                                 .truncate()
                                                 .sense(Sense::click()),
@@ -2009,17 +1991,17 @@ fn extract_task_info_hash(task: &Task) -> Option<String> {
 }
 
 enum BtEntranceDecision {
-    BranchBNew,
-    BranchAInitializing {
+    New,
+    ExistingInitializing {
         task_id: String,
     },
-    BranchAFailed {
+    ExistingFailed {
         task_id: String,
     },
-    BranchADuplicate {
+    ExistingDuplicate {
         task_id: String,
     },
-    BranchAAppend {
+    ExistingAppend {
         task_id: String,
         task_name: String,
         info_hash: String,
@@ -2032,32 +2014,32 @@ enum BtEntranceDecision {
 
 fn evaluate_bt_entrance(tasks: &[Task], runtime: &crate::runtime::EngineRuntime, raw_hash: &str) -> BtEntranceDecision {
     let Some(target) = normalize_info_hash(raw_hash) else {
-        return BtEntranceDecision::BranchBNew;
+        return BtEntranceDecision::New;
     };
     let Some(existing) = tasks
         .iter()
         .find(|t| t.proto.is_p2p() && extract_task_info_hash(t).as_deref() == Some(target.as_str()))
     else {
-        return BtEntranceDecision::BranchBNew;
+        return BtEntranceDecision::New;
     };
 
     if runtime.is_bt_initializing(&existing.id)
         || (existing.files.is_empty() && matches!(existing.status, TaskStatus::Active | TaskStatus::Queued))
     {
-        return BtEntranceDecision::BranchAInitializing {
+        return BtEntranceDecision::ExistingInitializing {
             task_id: existing.id.clone(),
         };
     }
 
     if existing.status == TaskStatus::Failed {
-        return BtEntranceDecision::BranchAFailed {
+        return BtEntranceDecision::ExistingFailed {
             task_id: existing.id.clone(),
         };
     }
 
     let total_files = existing.files.len();
     if total_files <= 1 {
-        return BtEntranceDecision::BranchADuplicate {
+        return BtEntranceDecision::ExistingDuplicate {
             task_id: existing.id.clone(),
         };
     }
@@ -2067,7 +2049,7 @@ fn evaluate_bt_entrance(tasks: &[Task], runtime: &crate::runtime::EngineRuntime,
         None => (0..total_files).collect(),
     };
     if already_selected.len() >= total_files {
-        return BtEntranceDecision::BranchADuplicate {
+        return BtEntranceDecision::ExistingDuplicate {
             task_id: existing.id.clone(),
         };
     }
@@ -2079,7 +2061,7 @@ fn evaluate_bt_entrance(tasks: &[Task], runtime: &crate::runtime::EngineRuntime,
         .map(|(idx, f)| (idx, f.name.clone(), f.size_mb))
         .collect();
 
-    BtEntranceDecision::BranchAAppend {
+    BtEntranceDecision::ExistingAppend {
         task_id: existing.id.clone(),
         task_name: existing.name.clone(),
         info_hash: target,
@@ -2098,25 +2080,25 @@ fn render_branch_a_card(
     scroll_id: &str,
 ) -> Option<String> {
     match decision {
-        BtEntranceDecision::BranchAInitializing { task_id } => {
+        BtEntranceDecision::ExistingInitializing { task_id } => {
             if render_bt_error_banner_with_open(ui, p, &t!("err_bt_initializing")) {
                 return Some(task_id.clone());
             }
             None
         }
-        BtEntranceDecision::BranchAFailed { task_id } => {
+        BtEntranceDecision::ExistingFailed { task_id } => {
             if render_bt_error_banner_with_open(ui, p, &t!("err_bt_failed_existing")) {
                 return Some(task_id.clone());
             }
             None
         }
-        BtEntranceDecision::BranchADuplicate { task_id } => {
+        BtEntranceDecision::ExistingDuplicate { task_id } => {
             if render_bt_error_banner_with_open(ui, p, &t!("err_bt_exists")) {
                 return Some(task_id.clone());
             }
             None
         }
-        BtEntranceDecision::BranchAAppend {
+        BtEntranceDecision::ExistingAppend {
             task_name,
             total_files,
             already_selected,
@@ -2228,8 +2210,8 @@ fn render_branch_a_card(
                                         }
                                         ui.add_space(px(8.0));
                                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                            let is_sel = !is_existing
-                                                && append_selected.get(*idx).copied().unwrap_or(false);
+                                            let is_sel =
+                                                !is_existing && append_selected.get(*idx).copied().unwrap_or(false);
                                             let color = if is_existing {
                                                 p.text_muted
                                             } else if is_sel {
@@ -2244,7 +2226,8 @@ fn render_branch_a_card(
                                                 .truncate()
                                                 .sense(if is_existing { Sense::hover() } else { Sense::click() }),
                                             );
-                                            if !is_existing && resp.clicked()
+                                            if !is_existing
+                                                && resp.clicked()
                                                 && let Some(sel) = append_selected.get_mut(*idx)
                                             {
                                                 *sel = !*sel;
@@ -2257,7 +2240,7 @@ fn render_branch_a_card(
                 });
             None
         }
-        BtEntranceDecision::BranchBNew => None,
+        BtEntranceDecision::New => None,
     }
 }
 

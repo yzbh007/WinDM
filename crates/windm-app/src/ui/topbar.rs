@@ -33,11 +33,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) -> f32 {
         + px(4.0);
     let badge_w = ui
         .painter()
-        .layout_no_wrap(
-            badge_text.clone(),
-            egui::FontId::monospace(font_size::badge()),
-            accent,
-        )
+        .layout_no_wrap(badge_text.clone(), egui::FontId::monospace(font_size::badge()), accent)
         .size()
         .x
         + px(12.0);
@@ -172,10 +168,7 @@ pub fn show(app: &mut WinDmApp, ui: &mut egui::Ui, is_narrow: bool) -> f32 {
                         if ui.is_rect_visible(btn_rect) {
                             let fill = if btn_resp.hovered() { p.sky_btn_hover } else { p.sky_btn };
                             ui.painter().rect_filled(btn_rect, CornerRadius::same(8), fill);
-                            let plus_rect = egui::Rect::from_center_size(
-                                btn_rect.center(),
-                                vec2(px(14.0), px(14.0)),
-                            );
+                            let plus_rect = egui::Rect::from_center_size(btn_rect.center(), vec2(px(14.0), px(14.0)));
                             paint_icon(ui.painter(), plus_rect, Icon::Plus, Color32::WHITE);
                         }
                         if btn_resp

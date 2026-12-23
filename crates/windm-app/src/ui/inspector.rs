@@ -115,7 +115,8 @@ pub fn show(app: &mut WinDmApp, ui: &mut Ui) {
                                                     vec2(ui.available_width(), px(20.0)),
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
-                                                        let display_progress = if file.checked { file.progress } else { 0.0 };
+                                                        let display_progress =
+                                                            if file.checked { file.progress } else { 0.0 };
                                                         ui.label(
                                                             RichText::new(format!("{:.1}%", display_progress))
                                                                 .monospace()

@@ -9,9 +9,8 @@ use windm_core::{
     temp_part_path_for,
 };
 use windm_engine_bt::{
-    BtEngineError, BtManager, BtTaskSnapshot, ResolvedBtTarget, TorrentPreview, TorrentPreviewFile,
-    normalize_path_key, parse_torrent_bytes, remove_empty_dir_with_retry, sanitize_folder_name,
-    validate_torrent_rel_path,
+    BtEngineError, BtManager, BtTaskSnapshot, ResolvedBtTarget, TorrentPreview, TorrentPreviewFile, normalize_path_key,
+    parse_torrent_bytes, remove_empty_dir_with_retry, sanitize_folder_name, validate_torrent_rel_path,
 };
 use windm_engine_ftp::{FtpDownloadRequest, FtpEngineError, FtpProgressUpdate, download_ftp_task, probe_ftp_url};
 use windm_engine_http::{
@@ -265,7 +264,8 @@ impl EngineRuntime {
                 task.connections.clear();
                 task.refresh_file_presence();
                 let is_partial_bt = task.files.iter().any(|f| !f.checked);
-                let can_seed = task.proto.is_p2p() && !task.file_missing && task.missing_files.is_empty() && !is_partial_bt;
+                let can_seed =
+                    task.proto.is_p2p() && !task.file_missing && task.missing_files.is_empty() && !is_partial_bt;
                 if !can_seed {
                     task.seeding = false;
                 }
@@ -765,9 +765,7 @@ impl EngineRuntime {
     }
 
     pub fn is_bt_initializing(&self, task_id: &str) -> bool {
-        self.bt_manager
-            .get()
-            .is_some_and(|bt| bt.is_initializing(task_id))
+        self.bt_manager.get().is_some_and(|bt| bt.is_initializing(task_id))
     }
 
     /// Preview or compute the final BT target path against both disk and in-memory reservations.
@@ -1701,7 +1699,10 @@ impl EngineRuntime {
                             t.hash_algo = "SHA-1/SHA-256 (BT)".to_string();
                             let is_partial_bt = t.files.iter().any(|f| !f.checked);
                             let max_up = settings.max_up_tasks.clamp(1, 10);
-                            if !is_partial_bt && !t.file_missing && t.missing_files.is_empty() && other_active_seeds < max_up
+                            if !is_partial_bt
+                                && !t.file_missing
+                                && t.missing_files.is_empty()
+                                && other_active_seeds < max_up
                             {
                                 t.seeding = true;
                                 toasts.push(format!("{}: {}", rust_i18n::t!("toast_bt_completed"), t.name));

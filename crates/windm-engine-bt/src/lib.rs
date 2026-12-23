@@ -393,9 +393,7 @@ impl BtManager {
         .await
         {
             Ok(mgr) => Ok(mgr),
-            Err(_) => {
-                Self::new_with_opts(default_output_dir, make_opts((Ipv4Addr::UNSPECIFIED, 0).into(), true)).await
-            }
+            Err(_) => Self::new_with_opts(default_output_dir, make_opts((Ipv4Addr::UNSPECIFIED, 0).into(), true)).await,
         }
     }
 
@@ -622,9 +620,9 @@ impl BtManager {
                 parse_torrent_bytes(&bytes)
             }
             AddTorrentResponse::AlreadyManaged(_, _) => Err(BtEngineError::DuplicateTorrent),
-            AddTorrentResponse::Added(_, _) => {
-                Err(BtEngineError::AddTorrent("unexpected Added response on list_only".into()))
-            }
+            AddTorrentResponse::Added(_, _) => Err(BtEngineError::AddTorrent(
+                "unexpected Added response on list_only".into(),
+            )),
         }
     }
 
@@ -654,9 +652,7 @@ impl BtManager {
                     return Err(BtEngineError::Operation(msg));
                 }
             }
-            let out = self
-                .output_dir(task_id)
-                .unwrap_or_else(|| base_or_exact_dir.clone());
+            let out = self.output_dir(task_id).unwrap_or_else(|| base_or_exact_dir.clone());
             let file_count = handle.with_metadata(|m| m.file_infos.len()).unwrap_or(0);
             let display_path = if file_count == 1 {
                 handle
@@ -694,12 +690,13 @@ impl BtManager {
             };
             let probe_resp = tokio::time::timeout(
                 std::time::Duration::from_secs(60),
-                self.session
-                    .add_torrent(AddTorrent::from_url(source), Some(probe_opts)),
+                self.session.add_torrent(AddTorrent::from_url(source), Some(probe_opts)),
             )
             .await
             .map_err(|_| {
-                BtEngineError::AddTorrent("Timed out resolving torrent/magnet metadata (60s); you can retry".to_string())
+                BtEngineError::AddTorrent(
+                    "Timed out resolving torrent/magnet metadata (60s); you can retry".to_string(),
+                )
             })?
             .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
 
@@ -715,7 +712,9 @@ impl BtManager {
                     return Err(BtEngineError::DuplicateTorrent);
                 }
                 AddTorrentResponse::Added(_, _) => {
-                    return Err(BtEngineError::AddTorrent("unexpected Added response on list_only".into()));
+                    return Err(BtEngineError::AddTorrent(
+                        "unexpected Added response on list_only".into(),
+                    ));
                 }
             }
         };
@@ -847,9 +846,7 @@ impl BtManager {
             if matches!(stats.state, TorrentStatsState::Initializing { .. }) {
                 return Err(BtEngineError::InitializingTorrent);
             }
-            let file_count = handle
-                .with_metadata(|m| m.file_infos.len())
-                .unwrap_or(total_file_count);
+            let file_count = handle.with_metadata(|m| m.file_infos.len()).unwrap_or(total_file_count);
             let s_old: HashSet<usize> = match handle.only_files() {
                 Some(v) => v.into_iter().collect(),
                 None => (0..file_count).collect(),

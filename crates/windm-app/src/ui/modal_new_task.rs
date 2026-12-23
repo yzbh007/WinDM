@@ -58,7 +58,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
         }
     };
 
-    let modal_w = px(620.0);
+    let modal_w = px(620.0).min((screen.width() - px(32.0)).max(320.0));
 
     // Unified BT/Magnet entrance pre-check (Branch A vs Branch B)
     let active_bt_hash: Option<String> = match app.new_task_modal.tab {

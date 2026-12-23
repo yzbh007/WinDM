@@ -398,11 +398,46 @@ impl WinDmApp {
         ctx.request_repaint();
     }
 
+    fn sync_viewport_for_ui_scale(&self, ctx: &egui::Context, old_scale: f32, new_scale: f32) {
+        let max_inner = ctx
+            .input(|i| i.viewport().monitor_size)
+            .map(|m| crate::theme::layout::max_inner_from_monitor([m.x, m.y]))
+            .or_else(|| {
+                windm_platform::primary_work_area_logical().map(crate::theme::layout::max_inner_from_work_area)
+            });
+        let min_size = crate::theme::layout::min_window_size(max_inner);
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            min_size[0],
+            min_size[1],
+        )));
+
+        let (is_maximized, cur_size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.maximized.unwrap_or(false), vp.inner_rect.map(|r| r.size()))
+        });
+        if !is_maximized
+            && old_scale > 0.0
+            && (new_scale - old_scale).abs() > f32::EPSILON
+            && let Some(cur) = cur_size
+        {
+            let ratio = new_scale / old_scale;
+            let mut target_w = (cur.x * ratio).round().max(min_size[0]);
+            let mut target_h = (cur.y * ratio).round().max(min_size[1]);
+            if let Some([max_w, max_h]) = max_inner {
+                target_w = target_w.min(max_w).max(min_size[0]);
+                target_h = target_h.min(max_h).max(min_size[1]);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(target_w, target_h)));
+        }
+    }
+
     fn apply_pending_ui_scale(&mut self, ctx: &egui::Context) {
         if let Some(percent) = self.pending_ui_scale_percent.take() {
+            let old_scale = crate::theme::ui_scale();
             self.settings.ui_scale_percent = percent;
-            crate::theme::set_ui_scale_percent(percent);
+            let new_scale = crate::theme::set_ui_scale_percent(percent);
             self.palette = apply_theme(ctx, self.settings.theme);
+            self.sync_viewport_for_ui_scale(ctx, old_scale, new_scale);
             self.save_settings();
             ctx.request_repaint();
         }

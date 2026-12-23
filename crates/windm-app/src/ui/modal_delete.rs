@@ -25,12 +25,14 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, screen: egui::Rect) {
     let mut cancel = false;
     let mut confirm = false;
 
+    let modal_w = px(400.0).min((screen.width() - px(32.0)).max(280.0));
+
     Window::new("delete_confirm_modal_win")
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(px(400.0), 0.0))
+        .fixed_size(vec2(modal_w, 0.0))
         .order(Order::Foreground)
         .frame(
             Frame::NONE

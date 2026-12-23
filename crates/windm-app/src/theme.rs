@@ -121,6 +121,46 @@ pub mod layout {
     pub fn sidebar_breakpoint() -> f32 {
         (1024.0 * super::ui_scale()).clamp(960.0, 1440.0)
     }
+
+    const BASE_DEFAULT_WINDOW_W: f32 = 1280.0;
+    const BASE_DEFAULT_WINDOW_H: f32 = 820.0;
+    const BASE_MIN_WINDOW_W: f32 = 820.0;
+    const BASE_MIN_WINDOW_H: f32 = 580.0;
+
+    /// Convert a work area (already excluding taskbar) to maximum usable window inner size.
+    #[inline]
+    pub fn max_inner_from_work_area(work_area: [f32; 2]) -> [f32; 2] {
+        [(work_area[0] - 16.0).max(360.0), (work_area[1] - 42.0).max(320.0)]
+    }
+
+    /// Convert a full monitor size (including taskbar) to maximum usable window inner size.
+    #[inline]
+    pub fn max_inner_from_monitor(monitor_size: [f32; 2]) -> [f32; 2] {
+        [(monitor_size[0] - 16.0).max(360.0), (monitor_size[1] - 88.0).max(320.0)]
+    }
+
+    /// Minimum window inner size scaled by `ui_scale()` and clamped to the available screen budget.
+    pub fn min_window_size(max_inner: Option<[f32; 2]>) -> [f32; 2] {
+        let mut w = px(BASE_MIN_WINDOW_W);
+        let mut h = px(BASE_MIN_WINDOW_H);
+        if let Some([max_w, max_h]) = max_inner {
+            w = w.min((max_w * 0.92).round().max(360.0));
+            h = h.min((max_h * 0.92).round().max(320.0));
+        }
+        [w, h]
+    }
+
+    /// Default startup window inner size scaled by `ui_scale()` and clamped to the available screen budget.
+    pub fn default_window_size(max_inner: Option<[f32; 2]>) -> [f32; 2] {
+        let min_size = min_window_size(max_inner);
+        let mut w = px(BASE_DEFAULT_WINDOW_W);
+        let mut h = px(BASE_DEFAULT_WINDOW_H);
+        if let Some([max_w, max_h]) = max_inner {
+            w = w.min(max_w);
+            h = h.min(max_h);
+        }
+        [w.max(min_size[0]), h.max(min_size[1])]
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

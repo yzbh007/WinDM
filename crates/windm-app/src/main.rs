@@ -149,6 +149,18 @@ fn first_url_arg(args: &[String]) -> Option<&str> {
     None
 }
 
+fn peek_saved_ui_scale_percent() -> u16 {
+    let db_path = windm_storage::default_db_path();
+    if !db_path.exists() {
+        return 0;
+    }
+    windm_storage::StorageDb::open(&db_path)
+        .ok()
+        .and_then(|db| db.load_settings().ok().flatten())
+        .map(|s| s.ui_scale_percent)
+        .unwrap_or(0)
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let wait_pid = parse_wait_pid(&args);
@@ -171,14 +183,19 @@ fn main() -> eframe::Result {
 
     let initial_url = first_url_arg(&args).map(str::to_string);
 
+    theme::set_ui_scale_percent(peek_saved_ui_scale_percent());
+    let max_inner = windm_platform::primary_work_area_logical().map(theme::layout::max_inner_from_work_area);
+    let initial_size = theme::layout::default_window_size(max_inner);
+    let min_size = theme::layout::min_window_size(max_inner);
+
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("WinDM — 高性能桌面下载器")
             .with_icon(std::sync::Arc::new(icons::build_app_icon()))
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([820.0, 580.0]),
+            .with_inner_size(initial_size)
+            .with_min_inner_size(min_size),
         ..Default::default()
     };
 

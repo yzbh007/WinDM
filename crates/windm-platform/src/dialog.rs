@@ -255,6 +255,56 @@ pub fn set_window_titlebar_appearance(hwnd_raw: isize, is_dark: bool, caption_rg
     }
 }
 
+/// Query the primary monitor's usable work area (excluding taskbar) in 96-DPI logical pixels.
+pub fn primary_work_area_logical() -> Option<[f32; 2]> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, LOGPIXELSY, ReleaseDC};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+
+        let mut rect = RECT::default();
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&raw mut rect).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if !ok {
+            return None;
+        }
+        let width_px = (rect.right - rect.left) as f32;
+        let height_px = (rect.bottom - rect.top) as f32;
+        if width_px <= 0.0 || height_px <= 0.0 {
+            return None;
+        }
+
+        let (dpi_x, dpi_y) = unsafe {
+            let hdc = GetDC(None);
+            if hdc.is_invalid() {
+                (96.0, 96.0)
+            } else {
+                let x = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(96) as f32;
+                let y = GetDeviceCaps(Some(hdc), LOGPIXELSY).max(96) as f32;
+                let _ = ReleaseDC(None, hdc);
+                (x, y)
+            }
+        };
+
+        Some([(width_px * 96.0 / dpi_x).round(), (height_px * 96.0 / dpi_y).round()])
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Open parent directory or highlight target file in Windows Explorer.
 pub fn open_in_explorer(target_path: &str, file_missing: bool) -> String {
     let normalized = target_path.replace('/', "\\");

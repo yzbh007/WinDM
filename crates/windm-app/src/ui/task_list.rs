@@ -857,7 +857,8 @@ fn render_task_rows(app: &mut WinDmApp, ui: &mut Ui) {
                                         pending_action = Some(RowAction::OpenFolder(task_id.clone()));
                                     }
                                     let is_partial_bt = task.files.iter().any(|f| !f.checked);
-                                    if task.proto.is_p2p() && !is_missing && !is_partial_bt {
+                                    if task.proto.is_p2p() && !is_missing && task.missing_files.is_empty() && !is_partial_bt
+                                    {
                                         let seed_tip = if task.seeding {
                                             t!("row_stop_seed")
                                         } else {
@@ -1328,22 +1329,40 @@ fn apply_row_action(app: &mut WinDmApp, action: RowAction) {
             }
         }
         RowAction::ToggleSeed(id) => {
+            let max_up = app.settings.max_up_tasks.clamp(1, 10);
+            let active_seeds = app
+                .tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Completed && t.proto.is_p2p() && t.seeding)
+                .count();
             if let Some(task) = app.tasks.iter_mut().find(|t| t.id == id) {
-                task.seeding = !task.seeding;
-                if !task.seeding {
+                if task.seeding {
+                    task.seeding = false;
                     task.up_speed = 0.0;
                     task.connections.clear();
-                }
-                let seeding = task.seeding;
-                let name = task.name.clone();
-                app.runtime.set_bt_seeding(&id, seeding);
-                app.save_tasks();
-                let msg = if seeding {
-                    format!("{}: {name}", t!("toast_seed_started"))
+                    let name = task.name.clone();
+                    app.runtime.stop_bt_seeding(&id);
+                    app.save_tasks();
+                    app.toasts.push(format!("{}: {name}", t!("toast_seed_stopped")));
                 } else {
-                    format!("{}: {name}", t!("toast_seed_stopped"))
-                };
-                app.toasts.push(msg);
+                    task.refresh_file_presence();
+                    let is_partial_bt = task.files.iter().any(|f| !f.checked);
+                    if task.file_missing || !task.missing_files.is_empty() || is_partial_bt {
+                        let name = task.name.clone();
+                        app.save_tasks();
+                        app.toasts.push(format!("{}: {name}", t!("toast_refreshed_files")));
+                    } else if active_seeds >= max_up {
+                        app.toasts
+                            .push(t!("toast_seed_limit_reached", max = max_up).into_owned());
+                    } else {
+                        task.seeding = true;
+                        let name = task.name.clone();
+                        let task_snapshot = task.clone();
+                        app.runtime.start_bt_seeding(&task_snapshot, &app.settings);
+                        app.save_tasks();
+                        app.toasts.push(format!("{}: {name}", t!("toast_seed_started")));
+                    }
+                }
             }
         }
         RowAction::OpenFolder(id) => {

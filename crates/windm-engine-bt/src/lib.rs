@@ -1,14 +1,15 @@
 pub mod bitmap;
 
 use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use librqbit::limits::LimitsConfig;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, Magnet, ManagedTorrent, Session, SessionOptions,
-    TorrentStatsState, torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ListenerMode, ListenerOptions, Magnet, ManagedTorrent,
+    Session, SessionOptions, TorrentStatsState, torrent_from_bytes,
 };
 use thiserror::Error;
 use windm_core::{BucketState, ConnectionInfo, FileEntry, format_size_bytes};
@@ -23,6 +24,14 @@ pub enum BtEngineError {
     AddTorrent(String),
     #[error("Duplicate torrent: already active in another task")]
     DuplicateTorrent,
+    #[error("Torrent is still initializing")]
+    InitializingTorrent,
+    #[error("Invalid file selection: {0}")]
+    InvalidSelection(String),
+    #[error("Target path conflict: {0}")]
+    PathConflict(String),
+    #[error("Unsafe path in torrent metadata: {0}")]
+    UnsafePath(String),
     #[error("Torrent operation failed: {0}")]
     Operation(String),
 }
@@ -55,11 +64,183 @@ pub struct MagnetUriSummary {
     pub tracker_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedBtTarget {
+    /// Directory passed to `librqbit` `AddTorrentOptions::output_folder`.
+    pub output_folder: PathBuf,
+    /// User-facing path saved in `Task::path` (single file path or multi-file folder path).
+    pub display_path: PathBuf,
+    pub is_multi_file: bool,
+}
+
+/// Normalize a BitTorrent info hash (40-char Hex, 32-char Base32, or 64-char v2 Hex)
+/// into a lowercase hex string.
+pub fn normalize_info_hash(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if (trimmed.len() == 40 || trimmed.len() == 64) && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    if trimmed.len() == 32 {
+        let bytes = decode_base32_rfc4648(trimmed)?;
+        if bytes.len() == 20 {
+            let mut hex = String::with_capacity(40);
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            return Some(hex);
+        }
+    }
+    None
+}
+
+fn decode_base32_rfc4648(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 5) / 8);
+    let mut buffer: u32 = 0;
+    let mut bits_left: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        buffer = (buffer << 5) | u32::from(val);
+        bits_left += 5;
+        if bits_left >= 8 {
+            bits_left -= 8;
+            out.push((buffer >> bits_left) as u8);
+            buffer &= (1u32 << bits_left) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Reject any torrent file relative path that contains path traversal (`..`),
+/// root/prefix components, drive prefixes, or empty segments.
+pub fn validate_torrent_rel_path(rel: &str) -> Result<(), BtEngineError> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(BtEngineError::UnsafePath(rel.to_string()));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err(BtEngineError::UnsafePath(rel.to_string()));
+        }
+    }
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(_) => {}
+            _ => return Err(BtEngineError::UnsafePath(rel.to_string())),
+        }
+    }
+    Ok(())
+}
+
+/// Sanitize a multi-file torrent root folder name according to the Windows-safe rules:
+/// 1. Replace control chars and `< > : " / \ | ? *` with `_`.
+/// 2. Trim leading/trailing whitespace and trailing `.`.
+/// 3. Truncate on UTF-8 char boundary to at most 80 chars, then trim trailing whitespace and `.` again.
+/// 4. Prefix `_` if stem before first `.` matches a Windows reserved device name.
+/// 5. Fallback to `torrent_{info_hash[..8]}` if empty, `.`, or `..`.
+pub fn sanitize_folder_name(name: &str, info_hash: &str) -> String {
+    const MAX_CHARS: usize = 80;
+
+    // 1. Replace control chars and Windows-illegal chars with '_'
+    let replaced: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+
+    // 2. Trim leading/trailing whitespace and trailing '.'
+    let trimmed = replaced.trim().trim_end_matches(['.', ' ', '\t']);
+
+    // 3. Truncate on UTF-8 char boundary and re-trim trailing whitespace and '.'
+    let truncated: String = trimmed.chars().take(MAX_CHARS).collect();
+    let mut cleaned = truncated.trim().trim_end_matches(['.', ' ', '\t']).to_string();
+
+    // 4. Prefix '_' if stem before first '.' is a Windows reserved device name
+    let stem = cleaned.split('.').next().unwrap_or("");
+    if is_windows_reserved_device_name(stem) {
+        cleaned.insert(0, '_');
+    }
+
+    // 5. Fallback if empty, ".", or ".."
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        let prefix: String = info_hash
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if prefix.is_empty() {
+            "torrent_task".to_string()
+        } else {
+            format!("torrent_{prefix}")
+        }
+    } else {
+        cleaned
+    }
+}
+
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let trimmed = raw.trim().trim_end_matches('\\');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn path_exists_on_disk(path: &Path) -> bool {
+    path.exists() || std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Synchronously parse `.torrent` bencode bytes for instant modal preview and validation.
 pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError> {
     let meta =
         torrent_from_bytes(bytes).map_err(|e| BtEngineError::AddTorrent(format!("Invalid .torrent file: {e}")))?;
-    let info_hash = meta.info_hash.as_string();
+    let raw_hash = meta.info_hash.as_string();
+    let info_hash = normalize_info_hash(&raw_hash).unwrap_or_else(|| raw_hash.to_ascii_lowercase());
     let mut trackers: HashSet<String> = HashSet::new();
     for tr in meta.iter_announce() {
         if let Ok(s) = std::str::from_utf8(tr.as_ref()) {
@@ -88,6 +269,7 @@ pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError
             .map(|c| c.into_owned())
             .collect::<Vec<_>>()
             .join("/");
+        validate_torrent_rel_path(&path)?;
         files.push(TorrentPreviewFile {
             index,
             path,
@@ -109,7 +291,7 @@ pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError
         total_bytes,
         piece_length: info.info().piece_length,
         tracker_count,
-        is_private: false,
+        is_private: info.info().private,
         files,
         raw_bytes: bytes.to_vec(),
     })
@@ -118,11 +300,12 @@ pub fn parse_torrent_bytes(bytes: &[u8]) -> Result<TorrentPreview, BtEngineError
 /// Synchronously parse a Magnet URI for instant 0ms preview before DHT metadata arrives.
 pub fn parse_magnet_uri_summary(uri: &str) -> Result<MagnetUriSummary, BtEngineError> {
     let magnet = Magnet::parse(uri).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
-    let info_hash = magnet
+    let raw_hash = magnet
         .as_id20()
         .map(|id| id.as_string())
         .or_else(|| magnet.as_id32().map(|id| id.as_string()))
         .unwrap_or_default();
+    let info_hash = normalize_info_hash(&raw_hash).unwrap_or_else(|| raw_hash.to_ascii_lowercase());
     let exact_length = uri.split_once('?').map(|(_, q)| q).and_then(|q| {
         q.split('&').find_map(|pair| {
             let (k, v) = pair.split_once('=')?;
@@ -153,6 +336,7 @@ pub struct BtTaskSnapshot {
     pub up_speed_mbps: f64,
     pub share_ratio: f64,
     pub finished: bool,
+    pub is_initializing: bool,
     pub live_peers: u32,
     pub total_pieces: u32,
     pub piece_size_label: String,
@@ -168,6 +352,9 @@ pub struct BtManager {
     handles: RwLock<HashMap<String, Arc<ManagedTorrent>>>,
     output_dirs: RwLock<HashMap<String, PathBuf>>,
     torrent_bytes: RwLock<HashMap<String, Vec<u8>>>,
+    /// In-memory path reservation map: `task_id -> normalized occupied path key`.
+    reserved_paths: RwLock<HashMap<String, String>>,
+    default_output_dir: PathBuf,
 }
 
 fn bps_to_nonzero(bps: u64) -> Option<NonZeroU32> {
@@ -180,16 +367,41 @@ fn bps_to_nonzero(bps: u64) -> Option<NonZeroU32> {
 
 impl BtManager {
     pub async fn new(default_output_dir: PathBuf, down_bps: u64, up_bps: u64) -> Result<Self, BtEngineError> {
-        let _ = std::fs::create_dir_all(&default_output_dir);
-        let opts = SessionOptions {
+        let make_opts = |listen_addr: SocketAddr, ipv4_only: bool| SessionOptions {
             persistence: None,
+            listen: Some(ListenerOptions {
+                mode: ListenerMode::TcpAndUtp,
+                listen_addr,
+                enable_upnp_port_forwarding: true,
+                ipv4_only,
+                ..Default::default()
+            }),
+            ipv4_only,
             ratelimits: LimitsConfig {
                 download_bps: bps_to_nonzero(down_bps),
                 upload_bps: bps_to_nonzero(up_bps),
             },
             ..Default::default()
         };
-        let session = Session::new_with_opts(default_output_dir, opts)
+
+        // Prefer dual-stack (IPv4 + IPv6) TCP+uTP listening for maximum reachability behind CGNAT;
+        // fall back cleanly to IPv4-only on systems where IPv6 is disabled.
+        match Self::new_with_opts(
+            default_output_dir.clone(),
+            make_opts((Ipv6Addr::UNSPECIFIED, 0).into(), false),
+        )
+        .await
+        {
+            Ok(mgr) => Ok(mgr),
+            Err(_) => {
+                Self::new_with_opts(default_output_dir, make_opts((Ipv4Addr::UNSPECIFIED, 0).into(), true)).await
+            }
+        }
+    }
+
+    pub async fn new_with_opts(default_output_dir: PathBuf, opts: SessionOptions) -> Result<Self, BtEngineError> {
+        let _ = std::fs::create_dir_all(&default_output_dir);
+        let session = Session::new_with_opts(default_output_dir.clone(), opts)
             .await
             .map_err(|e| BtEngineError::SessionInit(e.to_string()))?;
         let api = Api::new(Arc::clone(&session), None);
@@ -200,7 +412,17 @@ impl BtManager {
             handles: RwLock::new(HashMap::new()),
             output_dirs: RwLock::new(HashMap::new()),
             torrent_bytes: RwLock::new(HashMap::new()),
+            reserved_paths: RwLock::new(HashMap::new()),
+            default_output_dir,
         })
+    }
+
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    pub fn listen_addr(&self) -> Option<SocketAddr> {
+        self.session.listen_addr()
     }
 
     /// Live-update global BT download and upload rate limits without restarting any torrent.
@@ -221,6 +443,14 @@ impl BtManager {
         self.handles.read().map(|m| m.contains_key(task_id)).unwrap_or(false)
     }
 
+    pub fn is_initializing(&self, task_id: &str) -> bool {
+        self.handles
+            .read()
+            .ok()
+            .and_then(|m| m.get(task_id).cloned())
+            .is_some_and(|h| matches!(h.stats().state, TorrentStatsState::Initializing { .. }))
+    }
+
     pub fn tracked_task_ids(&self) -> Vec<String> {
         self.handles
             .read()
@@ -236,6 +466,99 @@ impl BtManager {
         self.torrent_bytes.read().ok().and_then(|m| m.get(task_id).cloned())
     }
 
+    /// Register an existing task's occupied path in the in-memory Path Reservation Map.
+    pub fn reserve_path(&self, task_id: &str, path: &Path) {
+        let key = normalize_path_key(path);
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.reserved_paths.write() {
+            map.insert(task_id.to_string(), key);
+        }
+    }
+
+    /// Release a task's entry from the in-memory Path Reservation Map.
+    pub fn release_reserved_path(&self, task_id: &str) {
+        if let Ok(mut map) = self.reserved_paths.write() {
+            map.remove(task_id);
+        }
+    }
+
+    fn is_path_reserved_by_other(&self, task_id: &str, candidate: &Path) -> bool {
+        let key = normalize_path_key(candidate);
+        if key.is_empty() {
+            return false;
+        }
+        self.reserved_paths
+            .read()
+            .map(|m| m.iter().any(|(tid, p)| tid != task_id && p == &key))
+            .unwrap_or(false)
+    }
+
+    /// Resolve the final destination path for a brand-new `InfoHash` task according to the spec:
+    /// - Single-file torrent (`files.len() == 1`): `output_folder = base_dir`, conflict -> error.
+    /// - Multi-file torrent (`files.len() > 1`): `output_folder = base_dir/{sanitized_name}`,
+    ///   auto-incrementing ` (1)`, ` (2)`, ... until neither on disk nor reserved in memory.
+    pub fn resolve_target_path(
+        &self,
+        task_id: &str,
+        base_dir: &Path,
+        info_hash: &str,
+        torrent_name: &str,
+        files: &[TorrentPreviewFile],
+        extra_reserved: &[PathBuf],
+    ) -> Result<ResolvedBtTarget, BtEngineError> {
+        let extra_keys: HashSet<String> = extra_reserved.iter().map(|p| normalize_path_key(p)).collect();
+        let is_taken = |candidate: &Path| -> bool {
+            path_exists_on_disk(candidate)
+                || self.is_path_reserved_by_other(task_id, candidate)
+                || extra_keys.contains(&normalize_path_key(candidate))
+        };
+
+        if files.len() <= 1 {
+            let rel_name = files
+                .first()
+                .map(|f| f.path.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(torrent_name);
+            validate_torrent_rel_path(rel_name)?;
+            let display_path = base_dir.join(rel_name);
+            if is_taken(&display_path) {
+                return Err(BtEngineError::PathConflict(display_path.to_string_lossy().into_owned()));
+            }
+            return Ok(ResolvedBtTarget {
+                output_folder: base_dir.to_path_buf(),
+                display_path,
+                is_multi_file: false,
+            });
+        }
+
+        let folder_base = sanitize_folder_name(torrent_name, info_hash);
+        let first_candidate = base_dir.join(&folder_base);
+        if !is_taken(&first_candidate) {
+            return Ok(ResolvedBtTarget {
+                output_folder: first_candidate.clone(),
+                display_path: first_candidate,
+                is_multi_file: true,
+            });
+        }
+
+        for idx in 1u32..=9999 {
+            let candidate = base_dir.join(format!("{folder_base} ({idx})"));
+            if !is_taken(&candidate) {
+                return Ok(ResolvedBtTarget {
+                    output_folder: candidate.clone(),
+                    display_path: candidate,
+                    is_multi_file: true,
+                });
+            }
+        }
+
+        Err(BtEngineError::PathConflict(
+            first_candidate.to_string_lossy().into_owned(),
+        ))
+    }
+
     fn is_handle_owned_by_other(&self, task_id: &str, torrent_id: usize) -> bool {
         self.handles
             .read()
@@ -244,24 +567,33 @@ impl BtManager {
     }
 
     fn is_info_hash_owned_by_other(&self, task_id: &str, info_hash: &str) -> bool {
-        let target = info_hash.trim();
-        if target.is_empty() {
+        let Some(target) = normalize_info_hash(info_hash) else {
             return false;
-        }
+        };
         self.handles
             .read()
             .map(|m| {
                 m.iter()
-                    .any(|(tid, h)| tid != task_id && h.info_hash().as_string().eq_ignore_ascii_case(target))
+                    .any(|(tid, h)| tid != task_id && h.info_hash().as_string().eq_ignore_ascii_case(&target))
             })
             .unwrap_or(false)
     }
 
-    /// Probe a magnet link via DHT/trackers (`list_only`) to fetch full metadata & file list.
+    /// Probe a magnet link via DHT/trackers (`list_only: true`) to fetch full metadata & file list.
+    /// Strictly never creates any directory or file on disk.
     pub async fn probe_magnet_metadata(
         &self,
         magnet_uri: &str,
         timeout: std::time::Duration,
+    ) -> Result<TorrentPreview, BtEngineError> {
+        self.probe_magnet_metadata_with_peers(magnet_uri, timeout, None).await
+    }
+
+    pub async fn probe_magnet_metadata_with_peers(
+        &self,
+        magnet_uri: &str,
+        timeout: std::time::Duration,
+        initial_peers: Option<Vec<SocketAddr>>,
     ) -> Result<TorrentPreview, BtEngineError> {
         if let Ok(summary) = parse_magnet_uri_summary(magnet_uri)
             && !summary.info_hash.is_empty()
@@ -272,6 +604,7 @@ impl BtManager {
 
         let probe_opts = AddTorrentOptions {
             list_only: true,
+            initial_peers,
             ..Default::default()
         };
         let resp = tokio::time::timeout(
@@ -288,143 +621,183 @@ impl BtManager {
                 let bytes = meta.torrent_bytes.to_vec();
                 parse_torrent_bytes(&bytes)
             }
-            AddTorrentResponse::AlreadyManaged(_, h) | AddTorrentResponse::Added(_, h) => {
-                let files = h
-                    .with_metadata(|m| {
-                        m.file_infos
-                            .iter()
-                            .enumerate()
-                            .map(|(index, fi)| TorrentPreviewFile {
-                                index,
-                                path: fi.relative_filename.to_string_lossy().into_owned(),
-                                len: fi.len,
-                                selected: true,
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let total_bytes = files.iter().map(|f| f.len).sum();
-                Ok(TorrentPreview {
-                    info_hash: h.info_hash().as_string(),
-                    name: h.name().unwrap_or_else(|| "Magnet".to_string()),
-                    total_bytes,
-                    piece_length: 0,
-                    tracker_count: 0,
-                    is_private: false,
-                    files,
-                    raw_bytes: Vec::new(),
-                })
+            AddTorrentResponse::AlreadyManaged(_, _) => Err(BtEngineError::DuplicateTorrent),
+            AddTorrentResponse::Added(_, _) => {
+                Err(BtEngineError::AddTorrent("unexpected Added response on list_only".into()))
             }
         }
     }
 
-    /// Start a new BT/Magnet task or resume an existing paused handle.
+    /// Start a new BT/Magnet task directly in its final output directory, or resume an existing handle.
+    ///
+    /// - When `allow_existing_disk` is `false` (brand-new task): resolves single/multi-file target
+    ///   against disk + Path Reservation Map, rejecting single-file conflicts and auto-incrementing
+    ///   multi-file folders.
+    /// - When `allow_existing_disk` is `true` (remounting an already-owned task after app restart):
+    ///   uses `base_or_exact_dir` directly with `overwrite: true` so `librqbit` verifies existing pieces.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_or_resume(
         &self,
         task_id: &str,
         source: &str,
-        output_dir: PathBuf,
+        base_or_exact_dir: PathBuf,
         only_files: Option<Vec<usize>>,
-    ) -> Result<(), BtEngineError> {
+        allow_existing_disk: bool,
+        paused: bool,
+        initial_peers: Option<Vec<SocketAddr>>,
+    ) -> Result<ResolvedBtTarget, BtEngineError> {
         let existing = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
         if let Some(handle) = existing {
-            if let Err(e) = self.session.unpause(&handle).await {
+            if !paused && let Err(e) = self.session.unpause(&handle).await {
                 let msg = e.to_string();
                 if !msg.to_ascii_lowercase().contains("already live") {
                     return Err(BtEngineError::Operation(msg));
                 }
             }
-            return Ok(());
+            let out = self
+                .output_dir(task_id)
+                .unwrap_or_else(|| base_or_exact_dir.clone());
+            let file_count = handle.with_metadata(|m| m.file_infos.len()).unwrap_or(0);
+            let display_path = if file_count == 1 {
+                handle
+                    .with_metadata(|m| m.file_infos.first().map(|f| out.join(&f.relative_filename)))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| out.clone())
+            } else {
+                out.clone()
+            };
+            return Ok(ResolvedBtTarget {
+                output_folder: out,
+                display_path,
+                is_multi_file: file_count > 1,
+            });
         }
 
-        // Check info_hash BEFORE calling session.add_torrent(list_only) so we never poke
-        // an already-managed torrent inside librqbit's Session (avoids broken "None" state).
-        if Path::new(source).is_file() {
-            if let Ok(bytes) = std::fs::read(source)
-                && let Ok(preview) = parse_torrent_bytes(&bytes)
-                && self.is_info_hash_owned_by_other(task_id, &preview.info_hash)
+        // Step 1: Parse local `.torrent` synchronously or probe magnet with `list_only: true` (no disk writes).
+        let (preview, seen_peers) = if Path::new(source).is_file() {
+            let bytes = std::fs::read(source).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+            let preview = parse_torrent_bytes(&bytes)?;
+            (preview, Vec::new())
+        } else {
+            if source.trim().to_ascii_lowercase().starts_with("magnet:?")
+                && let Ok(summary) = parse_magnet_uri_summary(source.trim())
+                && self.is_info_hash_owned_by_other(task_id, &summary.info_hash)
             {
                 return Err(BtEngineError::DuplicateTorrent);
             }
-        } else if source.trim().to_ascii_lowercase().starts_with("magnet:?")
-            && let Ok(summary) = parse_magnet_uri_summary(source.trim())
-            && self.is_info_hash_owned_by_other(task_id, &summary.info_hash)
-        {
+
+            let probe_opts = AddTorrentOptions {
+                list_only: true,
+                initial_peers: initial_peers.clone(),
+                ..Default::default()
+            };
+            let probe_resp = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                self.session
+                    .add_torrent(AddTorrent::from_url(source), Some(probe_opts)),
+            )
+            .await
+            .map_err(|_| {
+                BtEngineError::AddTorrent("Timed out resolving torrent/magnet metadata (60s); you can retry".to_string())
+            })?
+            .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+
+            match probe_resp {
+                AddTorrentResponse::ListOnly(meta) => {
+                    let preview = parse_torrent_bytes(&meta.torrent_bytes)?;
+                    (preview, meta.seen_peers)
+                }
+                AddTorrentResponse::AlreadyManaged(_, h) => {
+                    if self.is_handle_owned_by_other(task_id, h.id()) {
+                        return Err(BtEngineError::DuplicateTorrent);
+                    }
+                    return Err(BtEngineError::DuplicateTorrent);
+                }
+                AddTorrentResponse::Added(_, _) => {
+                    return Err(BtEngineError::AddTorrent("unexpected Added response on list_only".into()));
+                }
+            }
+        };
+
+        if self.is_info_hash_owned_by_other(task_id, &preview.info_hash) {
             return Err(BtEngineError::DuplicateTorrent);
         }
 
-        let _ = std::fs::create_dir_all(&output_dir);
-        let probe_add = if Path::new(source).is_file() {
-            AddTorrent::from_local_filename(source).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
+        // Step 2: Resolve target path and reserve it BEFORE `session.add_torrent`.
+        let resolved = if allow_existing_disk {
+            let is_multi_file = preview.files.len() > 1;
+            let display_path = if !is_multi_file {
+                preview
+                    .files
+                    .first()
+                    .map(|f| base_or_exact_dir.join(&f.path))
+                    .unwrap_or_else(|| base_or_exact_dir.clone())
+            } else {
+                base_or_exact_dir.clone()
+            };
+            ResolvedBtTarget {
+                output_folder: base_or_exact_dir,
+                display_path,
+                is_multi_file,
+            }
         } else {
-            AddTorrent::from_url(source)
+            self.resolve_target_path(
+                task_id,
+                &base_or_exact_dir,
+                &preview.info_hash,
+                &preview.name,
+                &preview.files,
+                &[],
+            )?
         };
 
-        let probe_opts = AddTorrentOptions {
-            list_only: true,
-            output_folder: Some(output_dir.to_string_lossy().into_owned()),
+        self.reserve_path(task_id, &resolved.display_path);
+
+        let mut merged_peers = seen_peers;
+        if let Some(extra) = initial_peers {
+            for addr in extra {
+                if !merged_peers.contains(&addr) {
+                    merged_peers.push(addr);
+                }
+            }
+        }
+
+        let raw_bytes = preview.raw_bytes;
+        let final_opts = AddTorrentOptions {
+            output_folder: Some(resolved.output_folder.to_string_lossy().into_owned()),
+            overwrite: allow_existing_disk || resolved.is_multi_file,
+            paused,
+            only_files,
+            initial_peers: if merged_peers.is_empty() {
+                None
+            } else {
+                Some(merged_peers)
+            },
             ..Default::default()
         };
 
-        let probe_resp = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            self.session.add_torrent(probe_add, Some(probe_opts)),
-        )
-        .await
-        .map_err(|_| {
-            BtEngineError::AddTorrent("Timed out resolving torrent/magnet metadata (60s); you can retry".to_string())
-        })?
-        .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
+        let add_res = self
+            .session
+            .add_torrent(AddTorrent::TorrentFileBytes(raw_bytes.clone().into()), Some(final_opts))
+            .await;
 
-        let (resolved_dir, handle, cached_bytes) = match probe_resp {
-            AddTorrentResponse::AlreadyManaged(_, h) => {
+        let handle = match add_res {
+            Ok(AddTorrentResponse::Added(_, h)) => h,
+            Ok(AddTorrentResponse::AlreadyManaged(_, h)) => {
                 if self.is_handle_owned_by_other(task_id, h.id()) {
+                    self.release_reserved_path(task_id);
                     return Err(BtEngineError::DuplicateTorrent);
                 }
-                if let Some(indices) = only_files {
-                    let set: HashSet<usize> = indices.into_iter().collect();
-                    let _ = self.session.update_only_files(&h, &set).await;
-                }
-                (output_dir.clone(), h, None)
+                h
             }
-            AddTorrentResponse::Added(_, h) => (output_dir.clone(), h, None),
-            AddTorrentResponse::ListOnly(meta) => {
-                let resolved_dir = resolve_bt_output_dir(&output_dir, &meta.info);
-                let _ = std::fs::create_dir_all(&resolved_dir);
-                let raw_bytes = meta.torrent_bytes.to_vec();
-                let final_opts = AddTorrentOptions {
-                    output_folder: Some(resolved_dir.to_string_lossy().into_owned()),
-                    overwrite: true,
-                    only_files: only_files.clone(),
-                    initial_peers: if meta.seen_peers.is_empty() {
-                        None
-                    } else {
-                        Some(meta.seen_peers)
-                    },
-                    ..Default::default()
-                };
-                let resp = self
-                    .session
-                    .add_torrent(AddTorrent::TorrentFileBytes(meta.torrent_bytes), Some(final_opts))
-                    .await
-                    .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
-                let h = match resp {
-                    AddTorrentResponse::Added(_, h) => h,
-                    AddTorrentResponse::AlreadyManaged(_, h) => {
-                        if self.is_handle_owned_by_other(task_id, h.id()) {
-                            return Err(BtEngineError::DuplicateTorrent);
-                        }
-                        if let Some(indices) = only_files {
-                            let set: HashSet<usize> = indices.into_iter().collect();
-                            let _ = self.session.update_only_files(&h, &set).await;
-                        }
-                        h
-                    }
-                    AddTorrentResponse::ListOnly(_) => {
-                        return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
-                    }
-                };
-                (resolved_dir, h, Some(raw_bytes))
+            Ok(AddTorrentResponse::ListOnly(_)) => {
+                self.release_reserved_path(task_id);
+                return Err(BtEngineError::AddTorrent("unexpected ListOnly response".into()));
+            }
+            Err(e) => {
+                self.release_reserved_path(task_id);
+                return Err(BtEngineError::AddTorrent(e.to_string()));
             }
         };
 
@@ -432,67 +805,107 @@ impl BtManager {
             map.insert(task_id.to_string(), handle);
         }
         if let Ok(mut dirs) = self.output_dirs.write() {
-            dirs.insert(task_id.to_string(), resolved_dir);
+            dirs.insert(task_id.to_string(), resolved.output_folder.clone());
         }
-        if let Some(bytes) = cached_bytes
-            && let Ok(mut tb) = self.torrent_bytes.write()
-        {
-            tb.insert(task_id.to_string(), bytes);
+        if let Ok(mut tb) = self.torrent_bytes.write() {
+            tb.insert(task_id.to_string(), raw_bytes);
         }
-        Ok(())
+
+        Ok(resolved)
     }
 
-    /// Remount a completed torrent at its final destination directory to continue seeding.
-    pub async fn remount_for_seeding(
+    /// Append newly selected files `S_new` to an existing multi-file torrent task (`S_merged = S_old ∪ S_new`).
+    ///
+    /// - Rejects if the torrent is currently `Initializing`.
+    /// - Rejects if `S_new` is empty or intersects `S_old`.
+    /// - If the handle is live/paused in `Session`: calls `session.update_only_files(&handle, &S_merged)`
+    ///   and `unpause` if `start_immediately` is true.
+    /// - If the handle is absent (e.g. after app restart): remounts the torrent at `fallback_output_dir`
+    ///   with `overwrite: true` and `only_files: Some(S_merged)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_only_files(
         &self,
         task_id: &str,
-        torrent_bytes: Option<Vec<u8>>,
-        source_fallback: &str,
-        final_output_dir: PathBuf,
-    ) -> Result<(), BtEngineError> {
-        let _ = std::fs::create_dir_all(&final_output_dir);
-        let add_torrent = if let Some(bytes) = torrent_bytes.clone() {
-            AddTorrent::TorrentFileBytes(bytes.into())
-        } else if Path::new(source_fallback).is_file() {
-            AddTorrent::from_local_filename(source_fallback).map_err(|e| BtEngineError::AddTorrent(e.to_string()))?
-        } else {
-            AddTorrent::from_url(source_fallback)
-        };
+        new_indices: &[usize],
+        fallback_source: &str,
+        fallback_output_dir: PathBuf,
+        fallback_existing_selected: Option<&[usize]>,
+        total_file_count: usize,
+        start_immediately: bool,
+        initial_peers: Option<Vec<SocketAddr>>,
+    ) -> Result<Vec<usize>, BtEngineError> {
+        if new_indices.is_empty() {
+            return Err(BtEngineError::InvalidSelection(
+                "At least one unselected file must be selected".into(),
+            ));
+        }
+        let s_new: HashSet<usize> = new_indices.iter().copied().collect();
 
-        let opts = AddTorrentOptions {
-            output_folder: Some(final_output_dir.to_string_lossy().into_owned()),
-            overwrite: true,
-            paused: false,
-            ..Default::default()
-        };
-
-        let resp = self
-            .session
-            .add_torrent(add_torrent, Some(opts))
-            .await
-            .map_err(|e| BtEngineError::AddTorrent(e.to_string()))?;
-
-        let handle = match resp {
-            AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
-            AddTorrentResponse::ListOnly(_) => {
-                return Err(BtEngineError::AddTorrent(
-                    "unexpected ListOnly response on remount".into(),
+        let existing = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
+        if let Some(handle) = existing {
+            let stats = handle.stats();
+            if matches!(stats.state, TorrentStatsState::Initializing { .. }) {
+                return Err(BtEngineError::InitializingTorrent);
+            }
+            let file_count = handle
+                .with_metadata(|m| m.file_infos.len())
+                .unwrap_or(total_file_count);
+            let s_old: HashSet<usize> = match handle.only_files() {
+                Some(v) => v.into_iter().collect(),
+                None => (0..file_count).collect(),
+            };
+            if s_new.iter().any(|idx| s_old.contains(idx)) {
+                return Err(BtEngineError::InvalidSelection(
+                    "Selection contains already downloaded or downloading files".into(),
                 ));
             }
-        };
+            let mut s_merged: HashSet<usize> = s_old;
+            s_merged.extend(s_new);
 
-        if let Ok(mut map) = self.handles.write() {
-            map.insert(task_id.to_string(), handle);
+            self.session
+                .update_only_files(&handle, &s_merged)
+                .await
+                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+
+            if start_immediately && let Err(e) = self.session.unpause(&handle).await {
+                let msg = e.to_string();
+                if !msg.to_ascii_lowercase().contains("already live") {
+                    return Err(BtEngineError::Operation(msg));
+                }
+            }
+
+            let mut sorted: Vec<usize> = s_merged.into_iter().collect();
+            sorted.sort_unstable();
+            return Ok(sorted);
         }
-        if let Ok(mut dirs) = self.output_dirs.write() {
-            dirs.insert(task_id.to_string(), final_output_dir);
+
+        // Handle not in Session (e.g., after app restart): compute union from persisted state & remount.
+        let s_old: HashSet<usize> = match fallback_existing_selected {
+            Some(v) => v.iter().copied().collect(),
+            None => (0..total_file_count).collect(),
+        };
+        if s_new.iter().any(|idx| s_old.contains(idx)) {
+            return Err(BtEngineError::InvalidSelection(
+                "Selection contains already downloaded or downloading files".into(),
+            ));
         }
-        if let Some(bytes) = torrent_bytes
-            && let Ok(mut tb) = self.torrent_bytes.write()
-        {
-            tb.insert(task_id.to_string(), bytes);
-        }
-        Ok(())
+        let mut s_merged: HashSet<usize> = s_old;
+        s_merged.extend(s_new);
+        let mut sorted: Vec<usize> = s_merged.into_iter().collect();
+        sorted.sort_unstable();
+
+        self.start_or_resume(
+            task_id,
+            fallback_source,
+            fallback_output_dir,
+            Some(sorted.clone()),
+            true,
+            !start_immediately,
+            initial_peers,
+        )
+        .await?;
+
+        Ok(sorted)
     }
 
     pub async fn pause(&self, task_id: &str) -> Result<(), BtEngineError> {
@@ -510,43 +923,46 @@ impl BtManager {
         let handle = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
         if let Some(h) = handle {
             if seeding {
-                self.session
-                    .unpause(&h)
-                    .await
-                    .map_err(|e| BtEngineError::Operation(e.to_string()))?;
-            } else {
-                self.session
-                    .pause(&h)
-                    .await
-                    .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+                if let Err(e) = self.session.unpause(&h).await {
+                    let msg = e.to_string();
+                    if !msg.to_ascii_lowercase().contains("already live") {
+                        return Err(BtEngineError::Operation(msg));
+                    }
+                }
+            } else if let Err(e) = self.session.pause(&h).await {
+                let msg = e.to_string();
+                if !msg.to_ascii_lowercase().contains("already paused") {
+                    return Err(BtEngineError::Operation(msg));
+                }
             }
         }
         Ok(())
     }
 
+    /// Strict deletion order for Windows handle release:
+    /// 1. `await session.delete(id, delete_files)` to unload torrent & close file handles.
+    /// 2. Retry removing the now-empty dedicated output folder if `delete_files` is true.
+    /// 3. Remove from `handles`, `output_dirs`, `torrent_bytes`, and `reserved_paths`.
     pub async fn remove(&self, task_id: &str, delete_files: bool) -> Result<(), BtEngineError> {
         let handle = self.handles.write().ok().and_then(|mut m| m.remove(task_id));
-        if let Ok(mut dirs) = self.output_dirs.write() {
-            dirs.remove(task_id);
-        }
+        let out_dir = self.output_dirs.write().ok().and_then(|mut m| m.remove(task_id));
         if let Ok(mut tb) = self.torrent_bytes.write() {
             tb.remove(task_id);
         }
+
         if let Some(h) = handle {
             let _ = self.session.delete(h.id().into(), delete_files).await;
         }
-        Ok(())
-    }
 
-    pub async fn update_only_files(&self, task_id: &str, selected_indices: Vec<usize>) -> Result<(), BtEngineError> {
-        let handle = self.handles.read().ok().and_then(|m| m.get(task_id).cloned());
-        if let Some(h) = handle {
-            let set: HashSet<usize> = selected_indices.into_iter().collect();
-            self.session
-                .update_only_files(&h, &set)
-                .await
-                .map_err(|e| BtEngineError::Operation(e.to_string()))?;
+        if delete_files
+            && let Some(dir) = out_dir
+            && normalize_path_key(&dir) != normalize_path_key(&self.default_output_dir)
+            && dir.is_dir()
+        {
+            remove_empty_dir_with_retry(&dir).await;
         }
+
+        self.release_reserved_path(task_id);
         Ok(())
     }
 
@@ -669,10 +1085,8 @@ impl BtManager {
             .ok()
             .and_then(|m| m.get(task_id).map(|p| p.to_string_lossy().into_owned()));
 
-        let downloaded_bytes = match stats.state {
-            TorrentStatsState::Initializing { .. } => 0,
-            _ => stats.progress_bytes,
-        };
+        let is_initializing = matches!(stats.state, TorrentStatsState::Initializing { .. });
+        let downloaded_bytes = if is_initializing { 0 } else { stats.progress_bytes };
 
         Some(BtTaskSnapshot {
             info_hash: handle.info_hash().as_string(),
@@ -685,6 +1099,7 @@ impl BtManager {
             up_speed_mbps,
             share_ratio,
             finished: stats.finished,
+            is_initializing,
             live_peers,
             total_pieces,
             piece_size_label,
@@ -696,48 +1111,17 @@ impl BtManager {
     }
 }
 
-fn resolve_bt_output_dir<B: AsRef<[u8]>>(base_dir: &Path, info: &librqbit::ValidatedTorrentMetaV1Info<B>) -> PathBuf {
-    let mut file_count = 0usize;
-    let mut common_top: Option<String> = None;
-    let mut all_share_top = true;
-
-    for fd in info.iter_file_details() {
-        file_count += 1;
-        let parts: Vec<String> = fd.filename.iter_components().map(|c| c.into_owned()).collect();
-        if parts.len() < 2 {
-            all_share_top = false;
-            continue;
-        }
-        let top = &parts[0];
-        match &common_top {
-            None => common_top = Some(top.clone()),
-            Some(prev) if prev == top => {}
-            Some(_) => all_share_top = false,
+/// Remove a directory only if it is empty, retrying briefly on Windows `PermissionDenied`.
+pub async fn remove_empty_dir_with_retry(dir: &Path) {
+    let delays = [50u64, 120, 250, 500];
+    for (attempt, delay_ms) in delays.iter().enumerate() {
+        match tokio::fs::remove_dir(dir).await {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt + 1 < delays.len() => {
+                tokio::time::sleep(std::time::Duration::from_millis(*delay_ms)).await;
+            }
+            Err(_) => return,
         }
     }
-
-    if file_count > 1 && !all_share_top {
-        let raw_name = info
-            .name()
-            .map(|n| n.into_owned())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "torrent".to_string());
-        let folder = sanitize_folder_name(&raw_name);
-        if !folder.is_empty() {
-            return base_dir.join(folder);
-        }
-    }
-    base_dir.to_path_buf()
-}
-
-fn sanitize_folder_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    cleaned.trim().trim_end_matches('.').to_string()
 }

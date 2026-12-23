@@ -81,6 +81,8 @@ pub struct NewTaskModalState {
     pub next_probe_seq: u64,
     pub single_probe: ProbeSlot,
     pub batch_probe: ProbeSlot,
+    pub bt_append_hash: String,
+    pub bt_append_selected: Vec<bool>,
 }
 
 impl NewTaskModalState {
@@ -107,6 +109,8 @@ impl NewTaskModalState {
             next_probe_seq: 1,
             single_probe: ProbeSlot::default(),
             batch_probe: ProbeSlot::default(),
+            bt_append_hash: String::new(),
+            bt_append_selected: Vec::new(),
         }
     }
 
@@ -284,6 +288,7 @@ impl WinDmApp {
         if settings.auto_resume {
             runtime.reconcile_queue(&mut tasks, &settings);
         }
+        runtime.restore_seeding_tasks(&mut tasks, &settings);
 
         let selected_task_id = tasks.first().map(|t| t.id.clone());
         let default_dir_disk = disk_free_space_for_path(&settings.download_dir);

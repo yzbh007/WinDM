@@ -31,6 +31,13 @@
   <a href="README.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.en.md">English</a> | <strong>日本語</strong> | <a href="README.ko.md">한국어</a>
 </p>
 
+## スクリーンショット
+
+<p align="center">
+  <img src="docs/screenshoot/2026-12-24_111853.png" alt="WinDM 新規ダウンロードダイアログ" width="49%" />
+  <img src="docs/screenshoot/2026-12-24_111722.png" alt="WinDM ダウンロード画面" width="49%" />
+</p>
+
 ## 主な機能
 
 - **マルチプロトコル統合エンジン**
@@ -40,7 +47,7 @@
   - SQLite WAL への定期チェックポイントによりクラッシュ後も安全に再開可能。
 - **自動化＆ネットワーク機能**
   - クリップボード URL 監視（拡張子フィルタ・除外サイト設定）と連番バッチ URL 生成。
-  - なし / システム / HTTP / FTP / SOCKS5 プロキシおよび埋め込みオフライン GeoIP（DB-IP）に対応。
+  - なし / システム / HTTP / SOCKS5 プロキシおよび埋め込みオフライン GeoIP（DB-IP）に対応。
 - **ワンクリック自動更新＆多重起動防止**
   - GitHub Releases から更新を確認し、ポータブル版／インストーラー版を自動判別。SHA-256 検証後に安全に差し替えて再起動します。
   - 名前付きミューテックスで多重起動を防ぎ、再起動時は既存ウィンドウを前面に表示します。
@@ -88,6 +95,54 @@ cargo run --release
 ### 自動リリース（GitHub Actions）
 
 `v*` タグ（例：`v0.1.0`）をプッシュすると、[.github/workflows/release.yml](.github/workflows/release.yml) が `windows-latest` 上でテスト・ビルド・[installer/WinDM.iss](installer/WinDM.iss) のコンパイル・ポータブル版 `.zip` と `SHA256SUMS.txt` の生成・**GitHub Releases** への公開を自動実行します。
+
+---
+
+## よくある質問（FAQ）
+
+<details>
+<summary><strong>1. 言語・テーマ・UI スケールの切り替え方法は？</strong></summary>
+
+初回起動時はシステム言語に自動追従します（中国語・日本語・韓国語以外は English がデフォルト）。デフォルトはライトテーマです。**全体設定** から言語と UI スケールを即時切り替えでき、右上のボタンでダーク / ライトテーマを切り替えられます。
+
+</details>
+
+<details>
+<summary><strong>2. v2rayN や Clash などのプロキシツールと併用するには？</strong></summary>
+
+- プロキシツール側で「システムプロキシ」を有効にしている場合は、**全体設定 → ネットワークプロキシ** で **システム** を選択してください。
+- **TUN モード** を使用している場合は仮想アダプターで処理されるため、WinDM 側は **なし（直接接続）** のままで問題ありません。
+- 手動設定する場合は **SOCKS5**（推奨）または **HTTP** を選び、`127.0.0.1` と実際のポート（例：v2rayN `10808` / Clash `7890`）を入力して **プロキシテスト** を実行してください。
+
+</details>
+
+<details>
+<summary><strong>3. ユーザー名・パスワードが必要な FTP / HTTP リソースをダウンロードするには？</strong></summary>
+
+**新規ダウンロード** ダイアログで **認証を使用（HTTP / FTP ログイン）** をチェックし、アカウント情報を入力してください。URL に `user:pass@` が含まれている場合も自動的に分離し、Windows DPAPI で暗号化して保存します。
+
+</details>
+
+<details>
+<summary><strong>4. BitTorrent / Magnet で「ファイル重複時の動作」が適用されないのはなぜ？</strong></summary>
+
+自動リネーム / スキップ / 上書きの各ポリシーは現在 **HTTP / HTTPS / FTP** タスクのみに適用されます。BitTorrent と Magnet はトレントメタデータの固定ディレクトリ構成とピース検証（SHA-1/SHA-256）に依存するため、レジューム検証やシーディングのために `librqbit` エンジンが直接既存ファイルを扱います。
+
+</details>
+
+<details>
+<summary><strong>5. eD2k（eMule）プロトコルに対応していないのはなぜですか？</strong></summary>
+
+eD2k のエコシステムは縮小しており、稼働中のサーバーやピアが非常に少なく、保守されたモダンな Rust 実装もありません。現在の主流は P2P が **BitTorrent / Magnet**、直接ダウンロードが **HTTP/HTTPS/HTTP3** と **FTP/FTPS** であるため、WinDM はこれら主要 3 プロトコルの品質と性能に注力しています。
+
+</details>
+
+<details>
+<summary><strong>6. VC++ ランタイムのインストールは必要ですか？ポータブル版とインストーラー版の違いは？</strong></summary>
+
+不要です。Release ビルドは `+crt-static` で静的リンクされています。インストーラー版は 5 言語ウィザード付きで設定や履歴を保持して上書き更新でき、ポータブル版は展開するだけですぐ使え、アプリ内更新も自動で対応形式を判別します。
+
+</details>
 
 ---
 

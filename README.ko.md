@@ -31,6 +31,13 @@
   <a href="README.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a> | <strong>한국어</strong>
 </p>
 
+## 스크린샷
+
+<p align="center">
+  <img src="docs/screenshoot/2026-12-24_111825.png" alt="WinDM 새 다운로드 대화 상자" width="49%" />
+  <img src="docs/screenshoot/2026-12-24_111731.png" alt="WinDM 다운로드 화면" width="49%" />
+</p>
+
 ## 주요 기능
 
 - **멀티 프로토콜 통합 엔진**
@@ -40,7 +47,7 @@
   - SQLite WAL 기반 주기적 체크포인트로 비정상 종료 후에도 안전하게 이어받기 가능.
 - **자동화 및 네트워크 기능**
   - 클립보드 URL 감지(확장자 허용 목록 및 제외 사이트) 및 일괄 URL 생성.
-  - 없음 / 시스템 / HTTP / FTP / SOCKS5 프록시 및 내장 오프라인 GeoIP(DB-IP) 지원.
+  - 없음 / 시스템 / HTTP / SOCKS5 프록시 및 내장 오프라인 GeoIP(DB-IP) 지원.
 - **원클릭 자동 업데이트 및 중복 실행 방지**
   - GitHub Releases 기반 업데이트 확인, 포터블/설치형 자동 판별, SHA-256 무결성 검증 및 안전한 제자리 교체 재시작.
   - 명명된 뮤텍스로 중복 실행을 방지하고 기존 창을 전면으로 활성화합니다.
@@ -88,6 +95,54 @@ cargo run --release
 ### 자동 릴리스 (GitHub Actions)
 
 `v*` 태그(예: `v0.1.0`)를 푸시하면 [.github/workflows/release.yml](.github/workflows/release.yml)이 `windows-latest`에서 테스트, Release 빌드, [installer/WinDM.iss](installer/WinDM.iss) 컴파일, 포터블 `.zip` 및 `SHA256SUMS.txt` 생성, **GitHub Releases** 게시를 자동으로 수행합니다.
+
+---
+
+## 자주 묻는 질문 (FAQ)
+
+<details>
+<summary><strong>1. 언어, 테마, UI 배율은 어떻게 변경하나요?</strong></summary>
+
+최초 실행 시 시스템 언어를 자동으로 따르며(중국어/일본어/한국어 외에는 English 기본), 기본 테마는 라이트입니다. **전역 설정**에서 언어와 UI 배율을 즉시 변경할 수 있고, 우측 상단 버튼으로 다크/라이트 테마를 전환할 수 있습니다.
+
+</details>
+
+<details>
+<summary><strong>2. v2rayN이나 Clash 같은 프록시 도구와 함께 사용하려면?</strong></summary>
+
+- 프록시 도구에서 '시스템 프록시'를 켠 경우 **전역 설정 → 네트워크 프록시**에서 **시스템**을 선택하세요.
+- **TUN 모드**를 사용 중이면 가상 네트워크 어댑터에서 처리되므로 **없음(직접 연결)**으로 두면 됩니다.
+- 수동으로 지정하려면 **SOCKS5**(권장) 또는 **HTTP**를 선택하고 `127.0.0.1`과 실제 포트(예: v2rayN `10808` / Clash `7890`)를 입력한 뒤 **프록시 테스트**를 클릭하세요.
+
+</details>
+
+<details>
+<summary><strong>3. 사용자 이름과 비밀번호가 필요한 FTP / HTTP 파일을 받으려면?</strong></summary>
+
+**새 다운로드** 대화 상자에서 **인증 사용 (HTTP / 비익명 FTP)**을 체크하고 계정 정보를 입력하세요. URL에 `user:pass@`가 포함된 경우 자동으로 분리하여 Windows DPAPI로 암호화해 저장합니다.
+
+</details>
+
+<details>
+<summary><strong>4. BitTorrent / Magnet 작업에 '파일 충돌 정책'이 적용되지 않는 이유는?</strong></summary>
+
+자동 이름 변경 / 건너뛰기 / 덮어쓰기 정책은 현재 **HTTP / HTTPS / FTP** 작업에만 적용됩니다. BitTorrent와 Magnet은 토렌트 메타데이터의 고정된 디렉터리 구조와 피스 검증(SHA-1/SHA-256)에 의존하므로, 이어받기 검증과 시딩을 위해 `librqbit` 엔진이 기존 파일을 직접 처리합니다.
+
+</details>
+
+<details>
+<summary><strong>5. eD2k(eMule) 프로토콜은 왜 지원하지 않나요?</strong></summary>
+
+eD2k 생태계는 크게 축소되어 활성 서버와 피어가 적고, 꾸준히 유지보수되는 최신 Rust 구현체도 부족합니다. 현재 P2P 배포는 대부분 **BitTorrent / Magnet**으로, 직접 다운로드는 **HTTP/HTTPS/HTTP3**와 **FTP/FTPS**로 자리 잡았기 때문에 WinDM은 이 세 가지 핵심 프로토콜에 집중합니다.
+
+</details>
+
+<details>
+<summary><strong>6. VC++ 재배포 가능 패키지를 따로 설치해야 하나요? 포터블과 설치형의 차이는?</strong></summary>
+
+아니요. Release 빌드는 `+crt-static`으로 정적 링크되어 별도 런타임이 필요 없습니다. 설치형은 5개 언어 마법사를 제공하며 업그레이드 시 설정과 기록을 유지하고, 포터블은 압축 해제 후 바로 실행 가능하며 앱 내 업데이트가 자동으로 알맞은 패키지를 판별합니다.
+
+</details>
 
 ---
 

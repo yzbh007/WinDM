@@ -31,6 +31,13 @@
   <strong>简体中文</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
+## 界面预览
+
+<p align="center">
+  <img src="docs/screenshoot/2026-12-24_111453.png" alt="WinDM 新建下载弹窗" width="49%" />
+  <img src="docs/screenshoot/2026-12-24_111618.png" alt="WinDM 下载主界面" width="49%" />
+</p>
+
 ## 功能特性
 
 - **多协议统一引擎**
@@ -40,7 +47,7 @@
   - 定时将分段位图持久化至 SQLite WAL，断电或崩溃后可无缝续传；内置文件冲突策略（自动重命名 / 跳过 / 覆盖）。
 - **省心的自动化与网络能力**
   - 剪贴板下载链接智能监听（支持扩展名白名单与站点排除规则）、批量规则 URL 生成（序号通配）。
-  - 支持无代理 / 系统代理 / HTTP / FTP / SOCKS5 代理，内置离线 DB-IP 国家/地区 GeoIP 数据库（编译期静态内嵌）。
+  - 支持无代理 / 系统代理 / HTTP / SOCKS5 代理，内置离线 DB-IP 国家/地区 GeoIP 数据库（编译期静态内嵌）。
 - **一键应用内更新与单实例保护**
   - 内置 GitHub Releases 更新检查，自动识别便携版 / 安装版，支持 SHA-256 校验、原地原子替换与平滑重启。
   - 单实例命名互斥量保护，重复双击自动唤醒并前置已有窗口。
@@ -60,8 +67,6 @@
   - 五语安装向导，支持无需管理员权限的当前用户安装，覆盖升级完整保留配置与下载历史。
 - **绿色便携版**：`WinDM-<version>-windows-x64-portable.zip`
   - 解压后直接运行 `windm.exe`。
-
-> 提示：项目当前处于开发阶段，仓库若为私有状态，公开前无法通过匿名 API 自动检查更新。
 
 ---
 
@@ -127,6 +132,54 @@ cargo run --release
 2. 校验 Git Tag 与根 `Cargo.toml` 的 `[workspace.package].version` 一致；
 3. 编译 [installer/WinDM.iss](installer/WinDM.iss) 生成 `.exe` 安装程序，同时打出便携版 `.zip` 与 `SHA256SUMS.txt`；
 4. 自动发布到 **GitHub Releases**。
+
+---
+
+## 常见问题（FAQ）
+
+<details>
+<summary><strong>1. 如何切换界面语言、主题与界面缩放？</strong></summary>
+
+首次启动会自动跟随系统语言（中 / 日 / 韩以外默认使用 English），默认浅色主题。随时可在 **全局设置** 中热切换语言与 UI 缩放比例，点击窗口右上角按钮可切换深 / 浅色主题，更改即时生效。
+
+</details>
+
+<details>
+<summary><strong>2. 使用 v2rayN / Clash 等代理工具时如何配置？</strong></summary>
+
+- 开启「自动配置系统代理」时，在 **全局设置 → 网络代理** 中选择 **系统** 即可自动跟随。
+- 开启 **TUN 模式** 时，流量已在虚拟网卡层接管，保持 **无（直连）** 即可。
+- 如需手动指定，选择 **SOCKS5**（推荐）或 **HTTP**，主机填 `127.0.0.1`，端口填代理软件实际监听端口（常见如 v2rayN `10808` / Clash `7890`），点击 **测试代理** 验证连通性。
+
+</details>
+
+<details>
+<summary><strong>3. 如何下载需要用户名和密码的 FTP / HTTP 资源？</strong></summary>
+
+在 **新建下载** 弹窗中勾选 **使用授权（HTTP / 非匿名 FTP 登录）** 并填写账号和密码即可。若 URL 中已包含 `user:pass@`，WinDM 会自动剥离凭据并使用 Windows DPAPI 加密保存。
+
+</details>
+
+<details>
+<summary><strong>4. 为什么 BitTorrent / 磁力下载不遵循「文件冲突策略」？</strong></summary>
+
+自动重命名 / 跳过 / 覆盖策略目前仅对 **HTTP / HTTPS / FTP** 任务生效。BitTorrent 与磁力任务依赖种子元数据定义的固定目录结构与分片校验（SHA-1/SHA-256），因此交由 `librqbit` 引擎直接校验复用已有文件并支持断点续传与做种。
+
+</details>
+
+<details>
+<summary><strong>5. 为什么不支持 eD2k（电驴 / eMule）下载协议？</strong></summary>
+
+eD2k 协议生态已逐渐老化，活跃服务器与节点极少，也缺乏维护完善的现代 Rust 实现。目前主流 P2P 资源已基本迁移至 **BitTorrent / Magnet**，直链资源则以 **HTTP/HTTPS/HTTP3** 与 **FTP/FTPS** 为主，因此 WinDM 聚焦于这三大主流协议，避免引入低收益的历史协议包袱。
+
+</details>
+
+<details>
+<summary><strong>6. 需要额外安装 VC++ 运行库吗？便携版和安装版有什么区别？</strong></summary>
+
+不需要。Release 构建采用 `+crt-static` 静态链接 CRT，开箱即用。安装版提供五语向导并保留配置与历史进行覆盖升级；便携版解压即用，应用内更新会自动识别对应版本。
+
+</details>
 
 ---
 

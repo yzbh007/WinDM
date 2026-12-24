@@ -31,6 +31,13 @@
   <a href="README.md">简体中文</a> | <strong>繁體中文</strong> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
+## 介面預覽
+
+<p align="center">
+  <img src="docs/screenshoot/2026-12-24_112119.png" alt="WinDM 新增下載對話方塊" width="49%" />
+  <img src="docs/screenshoot/2026-12-24_111659.png" alt="WinDM 下載主介面" width="49%" />
+</p>
+
 ## 功能特色
 
 - **多協定統一引擎**
@@ -40,7 +47,7 @@
   - 定時將分段點陣圖持久化至 SQLite WAL，當機或斷電後可無縫續傳；內建檔案衝突策略（自動重新命名 / 略過 / 覆寫）。
 - **自動化與網路能力**
   - 剪貼簿下載連結智慧監聽（支援副檔名清單與站台排除規則）、批次規則 URL 產生。
-  - 支援無代理 / 系統代理 / HTTP / FTP / SOCKS5 代理，內建離線 DB-IP GeoIP 資料庫（編譯期靜態內嵌）。
+  - 支援無代理 / 系統代理 / HTTP / SOCKS5 代理，內建離線 DB-IP GeoIP 資料庫（編譯期靜態內嵌）。
 - **一鍵應用程式內更新與單執行個體保護**
   - 內建 GitHub Releases 更新檢查，自動識別可攜版 / 安裝版，支援 SHA-256 驗證、原地原子替換與平滑重啟。
   - 單執行個體命名互斥鎖保護，重複雙擊自動喚醒並前置既有視窗。
@@ -102,6 +109,54 @@ cargo run --release
 ### 自動化發佈（GitHub Actions）
 
 推送以 `v` 開頭的版本標籤（如 `v0.1.0`）時，[.github/workflows/release.yml](.github/workflows/release.yml) 會自動在 `windows-latest` 上完成測試、建置、編譯 [installer/WinDM.iss](installer/WinDM.iss) 安裝程式、打包可攜版 `.zip` 與 `SHA256SUMS.txt`，並發佈至 **GitHub Releases**。
+
+---
+
+## 常見問題（FAQ）
+
+<details>
+<summary><strong>1. 如何切換介面語言、主題與介面縮放？</strong></summary>
+
+首次啟動會自動跟隨系統語言（中 / 日 / 韓以外預設使用 English），預設淺色主題。隨時可在 **全域設定** 中即時切換語言與 UI 縮放比例，點擊視窗右上角按鈕可切換深 / 淺色主題，變更立即生效。
+
+</details>
+
+<details>
+<summary><strong>2. 使用 v2rayN / Clash 等代理工具時如何設定？</strong></summary>
+
+- 開啟「自動設定系統代理」時，在 **全域設定 → 網路代理** 中選擇 **系統** 即可自動跟隨。
+- 開啟 **TUN 模式** 時，流量已在虛擬網卡層接管，保持 **無（直連）** 即可。
+- 如需手動指定，選擇 **SOCKS5**（推薦）或 **HTTP**，主機填 `127.0.0.1`，連接埠填代理軟體實際監聽埠（常見如 v2rayN `10808` / Clash `7890`），點擊 **測試代理** 驗證連線。
+
+</details>
+
+<details>
+<summary><strong>3. 如何下載需要帳號與密碼的 FTP / HTTP 資源？</strong></summary>
+
+在 **新增下載** 對話方塊中勾選 **使用授權（HTTP / 非匿名 FTP 登入）** 並填寫帳號與密碼即可。若 URL 中已包含 `user:pass@`，WinDM 會自動分離認證資訊並透過 Windows DPAPI 加密儲存。
+
+</details>
+
+<details>
+<summary><strong>4. 為什麼 BitTorrent / 磁力下載不套用「檔案衝突策略」？</strong></summary>
+
+自動重新命名 / 略過 / 覆寫策略目前僅對 **HTTP / HTTPS / FTP** 任務生效。BitTorrent 與磁力任務依賴種子中繼資料定義的固定目錄結構與分片驗證（SHA-1/SHA-256），因此交由 `librqbit` 引擎直接驗證並復用既有檔案，以支援斷點續傳與做種。
+
+</details>
+
+<details>
+<summary><strong>5. 為什麼不支援 eD2k（電驢 / eMule）下載協定？</strong></summary>
+
+eD2k 協定生態已逐漸老化，活躍伺服器與節點極少，也缺乏維護完善的現代 Rust 實作。目前主流 P2P 資源已基本遷移至 **BitTorrent / Magnet**，直連資源則以 **HTTP/HTTPS/HTTP3** 與 **FTP/FTPS** 為主，因此 WinDM 聚焦於這三大主流協定，避免引入低效益的歷史協定負擔。
+
+</details>
+
+<details>
+<summary><strong>6. 需要額外安裝 VC++ 執行階段嗎？可攜版與安裝版有什麼差別？</strong></summary>
+
+不需要。Release 建置採用 `+crt-static` 靜態連結 CRT，解壓或安裝即可執行。安裝版提供五語安裝精靈並保留設定與紀錄進行覆蓋升級；可攜版解壓即用，應用程式內更新會自動識別對應版本。
+
+</details>
 
 ---
 

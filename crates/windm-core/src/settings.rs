@@ -50,8 +50,6 @@ impl Language {
             Self::Ja
         } else if lower.starts_with("ko") {
             Self::Ko
-        } else if lower.starts_with("en") {
-            Self::En
         } else {
             Self::En
         }

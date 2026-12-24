@@ -241,7 +241,7 @@ mod tests {
         let settings = AppSettings::with_defaults("C:\\Downloads".into(), Language::ZhCn);
         db.save_settings(&settings).unwrap();
         let loaded_s = db.load_settings().unwrap().unwrap();
-        assert_eq!(loaded_s.max_down_tasks, 3);
+        assert_eq!(loaded_s.max_down_tasks, 5);
         assert_eq!(loaded_s.default_threads, 8);
 
         let t = Task::new_queued_from_url(

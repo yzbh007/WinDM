@@ -353,6 +353,7 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                     if use_segment_bar {
                         render_segment_progress_bar(ui, &p, task, grid_rect);
                     } else {
+                        let is_active = task.status == TaskStatus::Active;
                         let cell_w = (grid_rect.width() - (cols.saturating_sub(1)) as f32 * cell_gap) / cols as f32;
                         let pulse = ((ui.input(|i| i.time) * 5.2).sin() * 0.28 + 0.72) as f32;
                         let writing_col = p.alpha(p.cyan, (pulse * 255.0) as u8);
@@ -366,7 +367,8 @@ fn render_overview(app: &WinDmApp, ui: &mut Ui, task: &Task, avail_h: f32) -> bo
                             let fill = match state {
                                 BucketState::Done => done_col,
                                 BucketState::Partial => p.alpha(done_col, 115),
-                                BucketState::Writing => writing_col,
+                                BucketState::Writing if is_active => writing_col,
+                                BucketState::Writing => p.alpha(done_col, 115),
                                 BucketState::Pending => p.bg_elevated,
                             };
                             ui.painter().rect_filled(rect, 2.0, fill);

@@ -252,13 +252,17 @@ impl EngineRuntime {
             if task.status == TaskStatus::Active {
                 task.down_speed = 0.0;
                 task.connections.clear();
+                Self::clear_writing_buckets(task);
                 task.status = if settings.auto_resume {
                     TaskStatus::Queued
                 } else {
                     TaskStatus::Paused
                 };
             } else if task.status == TaskStatus::Queued && !settings.auto_resume {
+                Self::clear_writing_buckets(task);
                 task.status = TaskStatus::Paused;
+            } else if task.status != TaskStatus::Completed {
+                Self::clear_writing_buckets(task);
             } else if task.status == TaskStatus::Completed {
                 task.up_speed = 0.0;
                 task.connections.clear();
@@ -471,6 +475,14 @@ impl EngineRuntime {
     fn apply_elapsed_ms(task: &mut Task, delta: Option<u64>) {
         if let Some(d) = delta {
             task.elapsed_ms = Some(task.elapsed_ms.unwrap_or(0).saturating_add(d));
+        }
+    }
+
+    fn clear_writing_buckets(task: &mut Task) {
+        for b in &mut task.buckets {
+            if *b == BucketState::Writing {
+                *b = BucketState::Partial;
+            }
         }
     }
 
@@ -1788,6 +1800,7 @@ impl EngineRuntime {
                         if t.status == TaskStatus::Active {
                             t.status = TaskStatus::Paused;
                         }
+                        Self::clear_writing_buckets(t);
                         t.down_speed = 0.0;
                         t.connections.clear();
                     }
@@ -1802,6 +1815,7 @@ impl EngineRuntime {
                     if let Some(t) = tasks.iter_mut().find(|t| t.id == task_id) {
                         Self::apply_elapsed_ms(t, delta);
                         t.status = TaskStatus::Failed;
+                        Self::clear_writing_buckets(t);
                         t.down_speed = 0.0;
                         t.connections.clear();
                         let lower = error.to_ascii_lowercase();

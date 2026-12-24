@@ -522,27 +522,24 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
 
                                 ui.add_space(px(14.0));
 
-                                // Group 3: Network Proxy (5 modes)
+                                // Group 3: Network Proxy (4 active modes; legacy Ftp hidden for serde compatibility)
                                 settings_card(ui, &p, Icon::GlobeLock, &t!("settings_g3_title"), p.teal, |ui| {
                                     let modes = [
                                         (ProxyMode::None, t!("settings_proxy_none")),
                                         (ProxyMode::System, t!("settings_proxy_system")),
                                         (ProxyMode::Http, t!("settings_proxy_http")),
-                                        (ProxyMode::Ftp, t!("settings_proxy_ftp")),
                                         (ProxyMode::Socks5, t!("settings_proxy_socks5")),
                                     ];
-                                    ui.columns(5, |cols| {
+                                    ui.columns(4, |cols| {
                                         for (idx, (mode, label)) in modes.iter().enumerate() {
-                                            let unsupported = *mode == ProxyMode::Ftp;
                                             let active = app.settings.proxy_mode == *mode;
                                             let col_ui = &mut cols[idx];
                                             let desired = vec2(col_ui.available_width(), px(32.0));
-                                            let sense = if unsupported { Sense::hover() } else { Sense::click() };
-                                            let (rect, resp) = col_ui.allocate_exact_size(desired, sense);
+                                            let (rect, resp) = col_ui.allocate_exact_size(desired, Sense::click());
                                             if col_ui.is_rect_visible(rect) {
                                                 let fill = if active {
                                                     p.alpha(p.sky_btn, 36)
-                                                } else if !unsupported && resp.hovered() {
+                                                } else if resp.hovered() {
                                                     p.bg_elevated
                                                 } else {
                                                     p.bg_card
@@ -555,13 +552,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                     stroke,
                                                     egui::StrokeKind::Inside,
                                                 );
-                                                let text_color = if unsupported {
-                                                    p.text_muted
-                                                } else if active {
-                                                    p.sky
-                                                } else {
-                                                    p.text_secondary
-                                                };
+                                                let text_color = if active { p.sky } else { p.text_secondary };
                                                 col_ui.painter().text(
                                                     rect.center(),
                                                     egui::Align2::CENTER_CENTER,
@@ -570,9 +561,7 @@ pub fn show(app: &mut WinDmApp, ctx: &egui::Context, ui: &mut Ui) {
                                                     text_color,
                                                 );
                                             }
-                                            if unsupported {
-                                                resp.on_hover_text("暂不支持传统 FTP 代理，请使用 HTTP 或 SOCKS5 代理");
-                                            } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                                 app.settings.proxy_mode = *mode;
                                                 app.save_settings();
                                             }

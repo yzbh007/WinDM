@@ -191,6 +191,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: build_wgpu_options(),
+        centered: true,
         viewport: egui::ViewportBuilder::default()
             .with_title("WinDM — 高性能桌面下载器")
             .with_icon(std::sync::Arc::new(icons::build_app_icon()))

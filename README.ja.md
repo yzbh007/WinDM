@@ -34,8 +34,10 @@
 ## スクリーンショット
 
 <p align="center">
-  <img src="docs/screenshoot/2026-12-24_111853.png" alt="WinDM 新規ダウンロードダイアログ" width="49%" />
-  <img src="docs/screenshoot/2026-12-24_111722.png" alt="WinDM ダウンロード画面" width="49%" />
+  <img src="assets/screenshots/ja-new-task.png" alt="WinDM 新規ダウンロードダイアログ" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/ja-downloading.png" alt="WinDM ダウンロード画面" width="100%" />
 </p>
 
 ## 主な機能

@@ -34,8 +34,10 @@
 ## 介面預覽
 
 <p align="center">
-  <img src="docs/screenshoot/2026-12-24_112119.png" alt="WinDM 新增下載對話方塊" width="49%" />
-  <img src="docs/screenshoot/2026-12-24_111659.png" alt="WinDM 下載主介面" width="49%" />
+  <img src="assets/screenshots/zh-TW-new-task.png" alt="WinDM 新增下載對話方塊" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/zh-TW-downloading.png" alt="WinDM 下載主介面" width="100%" />
 </p>
 
 ## 功能特色

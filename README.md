@@ -34,8 +34,10 @@
 ## 界面预览
 
 <p align="center">
-  <img src="docs/screenshoot/2026-12-24_111453.png" alt="WinDM 新建下载弹窗" width="49%" />
-  <img src="docs/screenshoot/2026-12-24_111618.png" alt="WinDM 下载主界面" width="49%" />
+  <img src="assets/screenshots/zh-CN-new-task.png" alt="WinDM 新建下载弹窗" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/zh-CN-downloading.png" alt="WinDM 下载主界面" width="100%" />
 </p>
 
 ## 功能特性

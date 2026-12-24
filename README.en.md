@@ -34,8 +34,10 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshoot/2026-12-24_111929.png" alt="WinDM New Download Dialog" width="49%" />
-  <img src="docs/screenshoot/2026-12-24_111712.png" alt="WinDM Downloading View" width="49%" />
+  <img src="assets/screenshots/en-new-task.png" alt="WinDM New Download Dialog" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/en-downloading.png" alt="WinDM Downloading View" width="100%" />
 </p>
 
 ## Features

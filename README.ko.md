@@ -34,8 +34,10 @@
 ## 스크린샷
 
 <p align="center">
-  <img src="docs/screenshoot/2026-12-24_111825.png" alt="WinDM 새 다운로드 대화 상자" width="49%" />
-  <img src="docs/screenshoot/2026-12-24_111731.png" alt="WinDM 다운로드 화면" width="49%" />
+  <img src="assets/screenshots/ko-new-task.png" alt="WinDM 새 다운로드 대화 상자" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/ko-downloading.png" alt="WinDM 다운로드 화면" width="100%" />
 </p>
 
 ## 주요 기능

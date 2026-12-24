@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/version-v0.1.0-0ea5e9?style=flat-square" alt="version" /></a>
+  <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/version-v0.2.0-0ea5e9?style=flat-square" alt="version" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.95%2B%20%7C%202024-f97316?style=flat-square&logo=rust&logoColor=white" alt="rust" /></a>
   <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64)-2563eb?style=flat-square&logo=windows11&logoColor=white" alt="platform" /></a>
   <a href=".cargo/config.toml"><img src="https://img.shields.io/badge/linking-CRT%20Static-0ea5e9?style=flat-square" alt="crt-static" /></a>
@@ -94,7 +94,7 @@ cargo run --release
 
 ### 자동 릴리스 (GitHub Actions)
 
-`v*` 태그(예: `v0.1.0`)를 푸시하면 [.github/workflows/release.yml](.github/workflows/release.yml)이 `windows-latest`에서 테스트, Release 빌드, [installer/WinDM.iss](installer/WinDM.iss) 컴파일, 포터블 `.zip` 및 `SHA256SUMS.txt` 생성, **GitHub Releases** 게시를 자동으로 수행합니다.
+`v*` 태그(예: `v0.2.0`)를 푸시하면 [.github/workflows/release.yml](.github/workflows/release.yml)이 `windows-latest`에서 테스트, Release 빌드, [installer/WinDM.iss](installer/WinDM.iss) 컴파일, 포터블 `.zip` 및 `SHA256SUMS.txt` 생성, **GitHub Releases** 게시를 자동으로 수행합니다.
 
 ---
 

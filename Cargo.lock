@@ -6307,7 +6307,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windm-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -6333,14 +6333,14 @@ dependencies = [
 
 [[package]]
 name = "windm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "windm-engine-bt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "librqbit",
  "thiserror 2.0.21",
@@ -6350,7 +6350,7 @@ dependencies = [
 
 [[package]]
 name = "windm-engine-ftp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rustls",
@@ -6365,7 +6365,7 @@ dependencies = [
 
 [[package]]
 name = "windm-engine-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -6388,7 +6388,7 @@ dependencies = [
 
 [[package]]
 name = "windm-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "maxminddb",
@@ -6398,7 +6398,7 @@ dependencies = [
 
 [[package]]
 name = "windm-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rusqlite",

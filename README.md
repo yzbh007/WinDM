@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/version-v0.1.0-0ea5e9?style=flat-square" alt="version" /></a>
+  <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/version-v0.2.0-0ea5e9?style=flat-square" alt="version" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.95%2B%20%7C%202024-f97316?style=flat-square&logo=rust&logoColor=white" alt="rust" /></a>
   <a href="https://github.com/yzbh007/WinDM/releases"><img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64)-2563eb?style=flat-square&logo=windows11&logoColor=white" alt="platform" /></a>
   <a href=".cargo/config.toml"><img src="https://img.shields.io/badge/linking-CRT%20Static-0ea5e9?style=flat-square" alt="crt-static" /></a>
@@ -127,7 +127,7 @@ cargo run --release
 
 ### 自动化发布（GitHub Actions）
 
-推送以 `v` 开头的版本标签（如 `v0.1.0`）时，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动在 `windows-latest` 上完成以下流程：
+推送以 `v` 开头的版本标签（如 `v0.2.0`）时，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动在 `windows-latest` 上完成以下流程：
 1. 运行 `cargo test --workspace --locked` 与 `cargo build --release --locked -p windm-app`；
 2. 校验 Git Tag 与根 `Cargo.toml` 的 `[workspace.package].version` 一致；
 3. 编译 [installer/WinDM.iss](installer/WinDM.iss) 生成 `.exe` 安装程序，同时打出便携版 `.zip` 与 `SHA256SUMS.txt`；

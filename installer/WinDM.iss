@@ -1,12 +1,12 @@
 ; WinDM Inno Setup 6.6+ Script
-; Local usage: ISCC.exe /DAppVersion=0.1.0 installer\WinDM.iss
+; Local usage: ISCC.exe /DAppVersion=0.2.0 installer\WinDM.iss
 
 #ifndef AppName
   #define AppName "WinDM"
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 
 #ifndef AppPublisher
